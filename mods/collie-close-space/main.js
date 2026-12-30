@@ -22,7 +22,8 @@ class CloseSpace extends View {
       if (/not a git repository \(or any of the parent directories\)/i.test(reason)) return;
       throw new Error(reason || `Can't list worktrees for ${space.name}.`);
     }
-    await removeWorktrees(parseWorktreeList(listed.stdout), async (worktree) => {
+    const records = parseWorktreeList(listed.stdout);
+    await removeWorktrees(records, async (worktree) => {
       if (worktree.remove) {
         const removed = await exec("git", ["-C", space.folder, "worktree", "remove", worktree.path], on);
         return removed.code === 0 ? {} : { error: new Error(removed.stderr.trim() || `Can't remove ${worktree.path}.`) };
@@ -32,6 +33,10 @@ class CloseSpace extends View {
       if (status.stdout.trim()) return { error: new Error(`${worktree.path} has uncommitted or untracked files.`) };
       return {};
     });
+    if (records.slice(1).some((record) => record.prunable)) {
+      const pruned = await exec("git", ["-C", space.folder, "worktree", "prune"], on);
+      if (pruned.code !== 0) throw new Error(pruned.stderr.trim() || `Can't prune stale worktrees for ${space.name}.`);
+    }
   }
 
   confirm(cx) {
