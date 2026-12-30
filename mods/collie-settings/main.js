@@ -79,6 +79,7 @@ export default class InboxSettings extends View {
     this.pullProvider = "gitlab";
     this.repoSpaceOpen = null;
     this.sourceError = null;
+    this.sourceErrors = {};
     this.tokenError = null;
     this.newApp = InputState.new({ placeholder: "app name" });
     // Keys this page minted, kept only here so a new app can be copied until the page reloads.
@@ -458,6 +459,7 @@ export default class InboxSettings extends View {
       if (!(this.ingressState.sources ?? {})[name]) {
         delete this.sourceInputs[name];
         this.sourceDirty.delete(name);
+        delete this.sourceErrors[name];
       }
     }
     for (const [name, source] of Object.entries(this.ingressState.sources ?? {})) {
@@ -533,6 +535,14 @@ export default class InboxSettings extends View {
 
   saveSource(name, patch, cx) {
     this.saveIngress({ source: name, value: { ...(this.ingressState.sources?.[name] ?? {}), ...patch } }, cx);
+  }
+
+  /** A row's own error: shown next to the row that caused it, cleared when that action runs again. */
+  setSourceError(name, message) {
+    const next = { ...this.sourceErrors };
+    if (message) next[name] = message;
+    else delete next[name];
+    this.sourceErrors = next;
   }
 
   addConnection(cx) {
@@ -684,12 +694,14 @@ export default class InboxSettings extends View {
   pollNow(name, cx) {
     // A poll is a read: it does not wait behind the writes, and it always clears its own state.
     this.polling = name;
+    this.setSourceError(name, null);
     cx.spawn(async (cx) => {
       try {
         await this.post("/source/poll", { name });
+        this.setSourceError(name, null);
         await this.readSnapshotState(cx);
       } catch (error) {
-        this.error = String(error?.message ?? error);
+        this.setSourceError(name, String(error?.message ?? error));
       } finally {
         this.polling = null;
       }
@@ -701,13 +713,15 @@ export default class InboxSettings extends View {
   saveSourceSince(name, cx) {
     const inputs = this.sourceInputs[name];
     const since = inputs?.since.content().text.trim() ?? "";
+    this.setSourceError(name, null);
     cx.spawn(async (cx) => {
       try {
         await this.post("/settings/workspace/write", { kind: "ingress", source: name, value: { since: since || null } });
+        this.setSourceError(name, null);
         this.sourceDirty.delete(name);
         await this.readSnapshotState(cx);
       } catch (error) {
-        this.error = String(error?.message ?? error);
+        this.setSourceError(name, String(error?.message ?? error));
       }
       cx.notify();
     });
@@ -729,14 +743,16 @@ export default class InboxSettings extends View {
     const inputs = this.sourceInputs[name];
     const since = inputs?.replaySince.content().text.trim() ?? "";
     const until = inputs?.replayUntil.content().text.trim() ?? "";
-    if (!since) { this.error = "Replay needs since"; cx.notify(); return; }
+    if (!since) { this.setSourceError(name, "Replay needs since"); cx.notify(); return; }
     this.polling = name;
+    this.setSourceError(name, null);
     cx.spawn(async (cx) => {
       try {
         await this.post("/source/poll", { name, ...(since ? { since } : {}), ...(until ? { until } : {}) });
+        this.setSourceError(name, null);
         await this.readSnapshotState(cx);
       } catch (error) {
-        this.error = String(error?.message ?? error);
+        this.setSourceError(name, String(error?.message ?? error));
       } finally {
         this.polling = null;
       }
@@ -776,6 +792,7 @@ export default class InboxSettings extends View {
     const sources = { ...(this.ingressState.sources ?? {}) };
     delete sources[name];
     delete this.sourceInputs[name];
+    delete this.sourceErrors[name];
     this.sourceDirty.delete(name);
     this.ingressState = { ...this.ingressState, sources };
     this.saveIngress({ source: name, value: null }, cx);

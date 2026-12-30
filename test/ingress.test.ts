@@ -238,6 +238,11 @@ describe("backfill, replay, pause and health", () => {
       expect(service.sourceList().sources[0]).toMatchObject({
         name: "miergo-mrs", since, since_applied: null, backfill_pending: true, paused: false,
       });
+      // The health row is there before the first poll too, and says the same backfill state.
+      expect(service.ingressView().activity.sources["miergo-mrs"]).toMatchObject({
+        last_polled_at: null, consecutive_failures: 0, first_failure_at: null,
+        since_applied: null, backfill_pending: true,
+      });
       const first = await service.pollSources();
       expect(urls[0]).toContain(`updated_after=${encodeURIComponent(since)}`);
       expect(first.polled["miergo-mrs"]).toMatchObject({ events: 1, since });

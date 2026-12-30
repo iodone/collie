@@ -44,8 +44,8 @@ import { intakeEvent } from "./intake.ts";
 import { judge, needsSpaceChoice, relevanceRefusal, type RelevanceRules, type Verdict } from "../kernel/pipeline.ts";
 import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
-import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
-import { countActivity, emptyClientActivity, emptySourceActivity, markPollHealth, readActivity, writeActivity } from "./activity.ts";
+import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig, type IngressConfig } from "./ingress-config.ts";
+import { countActivity, emptyClientActivity, emptySourceActivity, markPollHealth, readActivity, writeActivity, type SourceView } from "./activity.ts";
 import { parseEvery, pollSource, pollWindowError, type Fetcher, type PollWindow } from "./poll.ts";
 import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { checkConnection, checkRepo, type Check, type ConnectionCheck, type FetchLike } from "./verify.ts";
@@ -835,29 +835,37 @@ export class CollieService {
     return true;
   }
 
+  /** Every polled source's row as the pages see it: what polling saw plus the backfill state of
+   *  `since`. A source with `since` gets a row even before its first poll, so both views tell the
+   *  same backfill story. The stored activity is never rewritten for a view. */
+  #sourceActivityView(config: IngressConfig): Record<string, SourceView> {
+    const rows: Record<string, SourceView> = { ...readActivity(this.db).sources };
+    for (const [name, source] of Object.entries(config.sources)) {
+      const since = typeof source.since === "string" && source.since ? source.since : null;
+      if (!since) continue;
+      const polled = readPollState(this.db, name);
+      rows[name] = {
+        ...(rows[name] ?? emptySourceActivity()),
+        since_applied: polled.since_applied ?? null,
+        backfill_pending: polled.since_applied !== since,
+        ...(polled.since_applied === since && polled.since_warnings?.length
+          ? { since_warnings: polled.since_warnings } : {}),
+      };
+    }
+    return rows;
+  }
+
   /** Everything the page shows about ingress: the three maps of the file, the pace, the last
    *  checks, what polling has seen, and where the TCP listener is. */
   ingressView(): Json {
     try {
       const config = loadIngressConfig(this.configDir);
       const activity = readActivity(this.db);
-      // A truncated one-time backfill stays visible on the source's row even after steady polls.
-      for (const [name, source] of Object.entries(config.sources)) {
-        const record = activity.sources[name];
-        if (!record) continue;
-        const polled = readPollState(this.db, name);
-        const since = typeof source.since === "string" && source.since ? source.since : null;
-        if (!since) continue;
-        record.since_applied = polled.since_applied ?? null;
-        record.backfill_pending = polled.since_applied !== since;
-        if (polled.since_applied === since && polled.since_warnings?.length) {
-          record.since_warnings = polled.since_warnings;
-        }
-      }
       return {
         connections: config.connections, sources: config.sources, apps: config.apps,
         poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
-        activity, listener: this.listener,
+        // A truncated one-time backfill stays visible on the source's row even after steady polls.
+        activity: { ...activity, sources: this.#sourceActivityView(config) }, listener: this.listener,
       };
     } catch {
       return {
@@ -882,7 +890,7 @@ export class CollieService {
   /** Every source: what it reads, its one-time backfill window, whether it is paused, and its health. */
   sourceList(): Json {
     const config = loadIngressConfig(this.configDir);
-    const activity = readActivity(this.db).sources;
+    const activity = this.#sourceActivityView(config);
     return {
       sources: Object.entries(config.sources).map(([name, source]) => {
         const polled = readPollState(this.db, name);

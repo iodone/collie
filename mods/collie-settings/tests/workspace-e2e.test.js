@@ -814,12 +814,21 @@ describe("Settings › Connections", () => {
     const before = queued().length;
     await click("ingress-replay-miergo-mrs");
     expect(queued().length).toBe(before);
-    expect(view.error).toContain("Replay needs since");
-    view.error = null;
+    expect(view.sourceErrors["miergo-mrs"]).toContain("Replay needs since");
+    expect(texts().some((text) => typeof text === "string" && text.includes("Replay needs since"))).toBe(true);
     await tick();
     await click("ingress-poll-miergo-mrs");
     expect(queued().at(-1)).toEqual({ name: "miergo-mrs" });
+    expect(view.sourceErrors["miergo-mrs"]).toBeUndefined();
     expect(texts().some((text) => typeof text === "string" && text.includes(" · backfilled"))).toBe(true);
+    expect(texts().some((text) => typeof text === "string" && text.includes("Replay needs since"))).toBe(false);
+
+    // Moving since to another window makes the row pending again.
+    view.sourceInputs["miergo-mrs"].since.set_value("2026-12-05T00:00:00.000Z");
+    view.sourceInputs["miergo-mrs"].since.emit("change", cx);
+    await click("ingress-since-save-miergo-mrs");
+    expect(JSON.parse(readFileSync(sourcesPath, "utf8")).sources["miergo-mrs"].since).toBe("2026-12-05T00:00:00.000Z");
+    expect(texts().some((text) => typeof text === "string" && text.includes("backfill pending"))).toBe(true);
   });
 
   test("a failing source shows consecutive failures and when the first one started", async () => {

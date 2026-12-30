@@ -112,7 +112,7 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
       ...(Array.isArray(seen?.since_warnings) ? seen.since_warnings : []),
       ...(Array.isArray(seen?.last_warnings) ? seen.last_warnings : []),
     ])];
-    const status = `${seen
+    const status = `${seen?.last_polled_at
       ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · dismissed ${counts.dismissed ?? 0} · refused ${counts.refused ?? 0}`
       : "not polled yet"}${sinceNote}${health}${pausedNote}`;
     // The badge says a repository is there. An error is said once, in the line under the poll.
@@ -185,6 +185,9 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
             kind: "secondary", disabled: owner.polling === name,
             onClick: (_e, cx) => owner.replayNow(name, cx) }))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
+      // A refused Replay/Poll/Since on this row says so here, where it happened.
+      .when(Boolean(owner.sourceErrors?.[name]), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1)
+        .child(copyable(`error: ${owner.sourceErrors[name]}`, { size: TEXT.label, color: t.ansi1, select: true }))))
       .when(Boolean(warnings.length), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi3 ?? t.dim)
         .child(copyable(`warning: ${warnings.join(" · ")}`, { size: TEXT.label, color: t.ansi3 ?? t.dim, select: true }))))
       .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1, select: true }))))
