@@ -161,7 +161,11 @@ export default class InboxSettings extends View {
           await this.post("/settings/workspace/write", payload);
         }
         await this.readSnapshotState(cx);
-      } catch (error) { this.error = String(error?.message ?? error); }
+      } catch (error) {
+        this.error = String(error?.message ?? error);
+        // An optimistic local change (Pause, a new row) must not outlive a refused write.
+        try { await this.readSnapshotState(cx); } catch { /* keep the error */ }
+      }
       cx.notify();
     });
   }

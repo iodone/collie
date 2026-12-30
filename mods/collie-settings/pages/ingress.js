@@ -107,6 +107,10 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
     const failures = Number(seen?.consecutive_failures ?? 0);
     const health = failures > 0 ? ` · failing ${failures}× since ${when(seen?.first_failure_at)}` : "";
     const pausedNote = source.paused ? " · paused" : "";
+    const warnings = [...new Set([
+      ...(Array.isArray(seen?.since_warnings) ? seen.since_warnings : []),
+      ...(Array.isArray(seen?.last_warnings) ? seen.last_warnings : []),
+    ])];
     const status = `${seen
       ? `last poll ${when(seen.last_polled_at)} · accepted ${counts.accepted ?? 0} · merged ${counts.merged ?? 0} · duplicate ${counts.duplicate ?? 0} · dismissed ${counts.dismissed ?? 0} · refused ${counts.refused ?? 0}`
       : "not polled yet"}${health}${pausedNote}`;
@@ -180,6 +184,8 @@ export function repoRow(owner, t, name, source, spaces, record = null, check = n
             kind: "secondary", disabled: owner.polling === name,
             onClick: (_e, cx) => owner.replayNow(name, cx) }))))
       .child(div().text_size(TEXT.label).text_color(t.dim).child(copyable(status, { size: TEXT.label, color: t.dim })))
+      .when(Boolean(warnings.length), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi3 ?? t.dim)
+        .child(copyable(`warning: ${warnings.join(" · ")}`, { size: TEXT.label, color: t.ansi3 ?? t.dim, select: true }))))
       .when(Boolean(cause), (el) => el.child(div().text_size(TEXT.label).text_color(t.ansi1).child(copyable(`error: ${cause}`, { size: TEXT.label, color: t.ansi1, select: true }))))
 }
 

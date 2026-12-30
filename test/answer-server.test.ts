@@ -130,6 +130,11 @@ describe("Source polling routes", () => {
       .toEqual({ status: 400, body: { error: "until must be an ISO timestamp" } });
     expect(await post(base, { name: "miergo-mrs", until: "2026-12-02T00:00:00Z" }, "/source/poll"))
       .toEqual({ status: 400, body: { error: "until requires since" } });
+    expect(await post(base, { name: "miergo-mrs", since: "not-a-time" }, "/source/poll"))
+      .toEqual({ status: 400, body: { error: "since is not a valid timestamp: not-a-time" } });
+    expect(await post(base, {
+      name: "miergo-mrs", since: "2026-12-02T00:00:00Z", until: "2026-12-01T00:00:00Z",
+    }, "/source/poll")).toEqual({ status: 400, body: { error: "until is before since" } });
   });
 });
 
@@ -144,6 +149,9 @@ describe("Admin key off loopback", () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ host: "0.0.0.0", admin_key: "key-123" });
     expect(readApiAdminKey(dir)).toBe("key-123");
+    // A key left by another state directory is not this service's key.
+    writeApiJson(dir, { host: "0.0.0.0", port: 2, state_dir: join(dir, "other"), admin_key: "key-456" });
+    expect(readApiAdminKey(dir)).toBe("");
   });
 
   test("a non-loopback API refuses command routes without the admin key; loopback keeps working without it", async () => {

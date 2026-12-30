@@ -346,6 +346,23 @@ describe("backfill, replay, pause and health", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("a bounded window drops an object whose updated_at cannot be parsed", async () => {
+    const dir = scratch("collie-poll-window-bad-time-");
+    const db = openStateDb(dir);
+    try {
+      const bad = { ...item, iid: 2, updated_at: "not-a-date" };
+      const result = await pollSource({
+        connection, source: { ...source, repos: ["olap/miergo"] }, token: "tok", stateDir: dir, db,
+        now: new Date("2026-12-10T00:00:00.000Z"), every: "60s", provider: "gitlab", name: "miergo-mrs",
+        since: "2026-12-05T00:00:00.000Z", until: "2026-12-08T00:00:00.000Z",
+        fetchItems: async () => [item, bad] as any,
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.events).toHaveLength(1);
+      expect(result.events[0].key).toContain("olap/miergo!187@");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("a successful read completes the backfill even when the pipeline later refuses an event", async () => {
     await withVault(async (dir) => {
       const since = "2026-12-05T00:00:00.000Z";
@@ -362,6 +379,121 @@ describe("backfill, replay, pause and health", () => {
       const first = await service.pollSources("miergo-mrs");
       expect(first.polled["miergo-mrs"].errors.join(" ")).toContain("pipeline down");
       expect(service.sourceList().sources[0]).toMatchObject({ since, since_applied: since, backfill_pending: false });
+    });
+  });
+
+  test("a persistent item error completes the backfill instead of re-reading the window every tick", async () => {
+    await withVault(async (dir) => {
+      const since = "2026-12-05T00:00:00.000Z";
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-mrs": { ...source, since } },
+      }));
+      const malformed = { ...item, iid: 2, web_url: "" };
+      const urls: string[] = [];
+      let clock = new Date("2026-12-07T12:00:00.000Z");
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        now: () => clock,
+        poll: { fetchItems: async (url) => { urls.push(url); return [item, malformed]; } },
+      });
+
+      const first = await service.pollSources("miergo-mrs");
+      expect(first.polled["miergo-mrs"].errors.join(" ")).toContain("without id, updated_at or url");
+      expect(service.sourceList().sources[0]).toMatchObject({ since, since_applied: since, backfill_pending: false });
+
+      clock = new Date("2026-12-07T12:02:00.000Z");
+      urls.length = 0;
+      await service.pollSources("miergo-mrs");
+      const lookback = "2026-12-07T11:57:00.000Z";
+      expect(urls[0]).toContain(`updated_after=${encodeURIComponent(lookback)}`);
+      expect(urls[0]).not.toContain(encodeURIComponent(since));
+    });
+  });
+
+  test("a fetch failure keeps the backfill pending and retries the window", async () => {
+    await withVault(async (dir) => {
+      const since = "2026-12-05T00:00:00.000Z";
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-mrs": { ...source, since } },
+      }));
+      let fail = true;
+      const urls: string[] = [];
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        poll: { fetchItems: async (url) => { urls.push(url); if (fail) throw new Error("404 for repo"); return [item]; } },
+      });
+
+      const first = await service.pollSources("miergo-mrs");
+      expect(first.polled["miergo-mrs"].errors.join(" ")).toContain("404 for repo");
+      expect(service.sourceList().sources[0]).toMatchObject({ since_applied: null, backfill_pending: true });
+
+      fail = false;
+      urls.length = 0;
+      await service.pollSources("miergo-mrs");
+      expect(urls[0]).toContain(`updated_after=${encodeURIComponent(since)}`);
+      expect(service.sourceList().sources[0]).toMatchObject({ since_applied: since, backfill_pending: false });
+    });
+  });
+
+  test("a truncated backfill stays visible after the next steady poll", async () => {
+    await withVault(async (dir) => {
+      const since = "2026-12-05T00:00:00.000Z";
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: { "miergo-mrs": { ...source, since } },
+      }));
+      // 50 out-of-window objects per page reach the 40-page cap without building a single Event.
+      const old = Array.from({ length: 50 }, (_, index) => ({
+        ...item, iid: index + 1, updated_at: "2026-12-01T00:00:00.000Z", created_at: "2026-12-01T00:00:00.000Z",
+      }));
+      let full = true;
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        poll: { fetchItems: async () => full ? old : [item] },
+      });
+
+      const first = await service.pollSources("miergo-mrs");
+      expect(first.polled["miergo-mrs"].warnings.join(" ")).toContain("truncated after 40 pages");
+      const list = service.sourceList().sources[0];
+      expect(list).toMatchObject({ since, since_applied: since, backfill_pending: false });
+      expect(list.since_warnings.join(" ")).toContain("truncated after 40 pages");
+      expect(service.ingressView().activity.sources["miergo-mrs"].last_warnings.join(" ")).toContain("truncated");
+      expect(service.ingressView().activity.sources["miergo-mrs"].since_warnings.join(" ")).toContain("truncated");
+
+      // The next steady poll has no warnings of its own; the truncated backfill stays on record.
+      full = false;
+      await service.pollSources("miergo-mrs");
+      const after = service.sourceList().sources[0];
+      expect(after.since_warnings.join(" ")).toContain("truncated after 40 pages");
+      expect(after.activity.last_warnings).toEqual([]);
+      expect(service.ingressView().activity.sources["miergo-mrs"].since_warnings.join(" ")).toContain("truncated");
+    });
+  });
+
+  test("an unnamed replay window still skips paused sources", async () => {
+    await withVault(async (dir) => {
+      writeFileSync(join(dir, "sources.json"), JSON.stringify({
+        connections: { "gitlab-internal": connection },
+        sources: {
+          "paused-one": { ...source, paused: true },
+          "active-one": source,
+        },
+      }));
+      let reads = 0;
+      const service = new CollieService({
+        stateDir: dir, configDir: dir, ruleset, agent: { run: async () => ({ tasks: [] }) },
+        now: () => new Date("2026-12-10T00:00:00.000Z"),
+        poll: { fetchItems: async () => { reads += 1; return [item]; } },
+      });
+
+      const replayed = await service.pollSources(undefined, {
+        since: "2026-12-05T00:00:00.000Z", until: "2026-12-08T00:00:00.000Z",
+      });
+      expect(replayed.polled["paused-one"]).toEqual({ skipped: "paused" });
+      expect(replayed.polled["active-one"]).toMatchObject({ events: 1 });
+      expect(reads).toBe(1);
     });
   });
 

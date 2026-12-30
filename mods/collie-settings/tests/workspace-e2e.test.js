@@ -47,11 +47,12 @@ const POLL_ITEM = {
   web_url: "https://git.example.test/olap/miergo/-/merge_requests/187",
   created_at: "2026-12-01T10:00:00.000+08:00", updated_at: "2026-12-07T11:38:58.555+08:00",
 };
+let pollPage = async () => [POLL_ITEM];
 const service = new CollieService({
   stateDir, configDir, ruleset, settingsPath, assistant: { settingsPath: assistantPath },
   agent: { run: async () => [] },
   // The Connections page's Poll now reads a source; here it reads a known object instead of the network.
-  poll: { fetchItems: async () => [POLL_ITEM] },
+  poll: { fetchItems: (url, headers) => pollPage(url, headers) },
   // A polled Event goes to a judgment; this page test is about the page, so the judgment is a stub
   // that asks a question instead of needing a configured Assistant runner.
   decide: async () => ({
@@ -844,6 +845,41 @@ describe("Settings › Connections", () => {
     expect(service.sourceList().sources[0]).toMatchObject({
       name: "no-token", activity: expect.objectContaining({ consecutive_failures: 2 }),
     });
+  });
+
+  test("a truncated backfill shows its warning and keeps it after the next steady poll", async () => {
+    const since = "2026-12-05T00:00:00.000Z";
+    writeFileSync(sourcesPath, JSON.stringify({
+      connections: { "gitlab-internal": { provider: "gitlab", api_base_url: "https://git.example.test/api/v4", token_env: "COLLIE_TEST_TOKEN" } },
+      sources: {
+        "miergo-mrs": {
+          connection: "gitlab-internal", kinds: ["merge_request"], repos: ["olap/miergo"],
+          states: ["opened"], space: "alpha", since,
+        },
+      },
+    }, null, 2));
+    process.env.COLLIE_TEST_TOKEN = "tok";
+    // Fifty out-of-window objects per page hit the 40-page cap without building an Event.
+    const old = Array.from({ length: 50 }, (_, index) => ({
+      ...POLL_ITEM, iid: index + 1, updated_at: "2026-12-01T00:00:00.000Z", created_at: "2026-12-01T00:00:00.000Z",
+    }));
+    pollPage = async () => old;
+    try {
+      await service.pollSources("miergo-mrs");
+    } finally {
+      pollPage = async () => [POLL_ITEM];
+    }
+    // The following steady poll has no warnings of its own.
+    await service.pollSources("miergo-mrs");
+    await service.refreshSettingsSnapshot();
+    await view.readSnapshotState(cx);
+    await settle();
+    await click("collie-settings-tab-ingress");
+    await click("collie-settings-pull-gitlab");
+    const warning = texts().find((text) => typeof text === "string" && text.startsWith("warning:"));
+    expect(warning).toBeDefined();
+    expect(warning).toContain("truncated after 40 pages");
+    expect(service.sourceList().sources[0].since_warnings.join(" ")).toContain("truncated after 40 pages");
   });
 
   test("Push lists apps as rows with a copy and a remove icon, and New adds one in place", async () => {

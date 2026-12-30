@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import type { CollieService } from "./main.ts";
 import { appAuth, loadIngressConfig } from "./ingress-config.ts";
+import { pollWindowError, type PollWindow } from "./poll.ts";
 
 const MAX_BODY = 1_048_576;
 /** How long one /task command may run before the watchdog fails it and marks /health degraded. */
@@ -155,8 +156,8 @@ function adminKeyAllowed(authorization: string | undefined, adminKey: string): b
 }
 
 /** The replay window from a POST /source/poll body: strings only, trimmed; empty means unset. */
-function replayWindowOf(input: Json): { since?: string; until?: string } {
-  const window: { since?: string; until?: string } = {};
+function replayWindowOf(input: Json): PollWindow {
+  const window: PollWindow = {};
   for (const key of ["since", "until"] as const) {
     const value = input[key];
     if (value === undefined || value === null) continue;
@@ -164,7 +165,8 @@ function replayWindowOf(input: Json): { since?: string; until?: string } {
     const trimmed = value.trim();
     if (trimmed) window[key] = trimmed;
   }
-  if (window.until && !window.since) throw new Error("until requires since");
+  const error = pollWindowError(window);
+  if (error) throw new Error(error);
   return window;
 }
 

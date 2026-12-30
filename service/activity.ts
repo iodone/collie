@@ -13,6 +13,10 @@ export type SourceActivity = {
   /** How many polls in a row failed, and when the current run of failures started. */
   consecutive_failures: number;
   first_failure_at: string | null;
+  /** Warnings from the most recent poll (e.g. a truncated replay window). */
+  last_warnings: string[];
+  /** Set on the ingress view when the source's one-time backfill was truncated. */
+  since_warnings?: string[];
 };
 /** What one native client has sent. */
 export type ClientActivity = { last_event_at: string | null; last_error: string | null; counts: ActivityCounts };
@@ -21,7 +25,7 @@ export type IngressActivity = { sources: Record<string, SourceActivity>; clients
 const emptyCounts = (): ActivityCounts => ({ accepted: 0, merged: 0, duplicate: 0, recorded: 0, dismissed: 0, refused: 0 });
 export const emptySourceActivity = (): SourceActivity => ({
   last_polled_at: null, last_event_at: null, last_error: null, counts: emptyCounts(),
-  consecutive_failures: 0, first_failure_at: null,
+  consecutive_failures: 0, first_failure_at: null, last_warnings: [],
 });
 export const emptyClientActivity = (): ClientActivity => ({ last_event_at: null, last_error: null, counts: emptyCounts() });
 

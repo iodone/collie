@@ -289,10 +289,10 @@ Collie 主动读的外部系统，页面按当前选中的 provider（`GitLab` /
 
 稳态轮询读 `updated_after = now - lookback`（lookback = `max(2 × every, 5m)`），对象的 `key` 来自它自己的状态（`对象@updated_at`），所以重复读到是 `duplicate`、漏一轮下一轮自愈，**不留游标**。`revision` 声明为 `{ kind: "updated_at", value }`。
 
-source 可以带一个 `since`：只有首次 poll 读这个回填窗口（读成功后记入 poll state 的 `since_applied`，之后回到稳态 lookback；换一个新的 `since` 会再回填一次；回填与显式回放会翻页读完窗口，超出页数上限时在结果的 `warnings` 里说明）。`paused: true` 的 source 被自动 tick 跳过并在 `pollSources` 的 `polled[name]` 里回答 `{ skipped: "paused" }`，手动 `Poll now` / 显式窗口仍然可以跑。显式窗口的 `until` 需要同时给 `since`（否则 400 `until requires since`）。`ingress.activity.sources[name]` 带健康行：`consecutive_failures` 与 `first_failure_at`（成功一轮清零）。
+source 可以带一个 `since`：只有首次 poll 读这个回填窗口（读成功后记入 poll state 的 `since_applied`，之后回到稳态 lookback；换一个新的 `since` 会再回填一次；回填与显式回放会翻页读完窗口，超出页数上限时在本次结果的 `warnings` 里说明，并把这次回填的 `since_warnings` 记入 poll state，`collie source list` 与 Ingress 行会一直显示，直到换用新的 `since`）。只有读取失败（provider 或配置）会让回填保持 pending；窗口里某条对象转换失败或下游拒收不会让整个窗口每轮重读。`paused: true` 的 source 被自动 tick 跳过并在 `pollSources` 的 `polled[name]` 里回答 `{ skipped: "paused" }`；按名字手动 `Poll now` 仍可跑，不带名字的显式窗口回放则跳过 paused source。显式窗口的 `until` 需要同时给 `since`（否则 400 `until requires since`），带窗口时只读 `updated_at` 落在 `[since, until]` 的对象（时间戳不可解析的不算在窗口内）。`ingress.activity.sources[name]` 带健康行：`consecutive_failures`、`first_failure_at`（成功一轮清零）与最近一次 poll 的 `last_warnings`；回填被截断时还会带 `since_warnings`。
 
 ### 状态与命令
 
-`settings-snapshot.json` 的 `ingress` 段带 `connections` / `sources` / `apps` / `poll` / `checks` / `activity`（每个 source 与 client 的计数、上次时间、最近错误，以及 source 的连续失败次数 / 首次失败时间）/ `listener`（API 监听的 host:port）。`Poll now` 直接 `POST /source/poll`，当场执行；CLI 用 `collie source list`、`collie api POST /source/poll`（可带 `since` / `until`）、`collie api GET /ingress`；source 的上次轮询、健康与错误显示在 Ingress 页与快照的 `activity` 里。
+`settings-snapshot.json` 的 `ingress` 段带 `connections` / `sources` / `apps` / `poll` / `checks` / `activity`（每个 source 与 client 的计数、上次时间、最近错误、`last_warnings`，以及 source 的连续失败次数 / 首次失败时间 / 被截断回填的 `since_warnings`）/ `listener`（API 监听的 host:port）。`Poll now` 直接 `POST /source/poll`，当场执行；CLI 用 `collie source list`、`collie api POST /source/poll`（可带 `since` / `until`）、`collie api GET /ingress`；source 的上次轮询、健康、警告与错误显示在 Ingress 页与快照的 `activity` 里。
 
 `api.json`（0600）保存 `admin_key`：`COLLIE_API_HOST` 不是 loopback 时，除 `/v1/ingress` 外的命令路由都要求 `Authorization: Bearer <admin_key>`，CLI 自动从 `api.json` 读取并发送；loopback 上不需要 key。

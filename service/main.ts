@@ -46,7 +46,7 @@ import { sampleMachine } from "../plugins/machine/sample.ts";
 import { keepSecret, NAME as SECRET_NAME } from "./vault.ts";
 import { APP_KEY_PATTERN, credentialOf, keyHash, loadIngressConfig } from "./ingress-config.ts";
 import { countActivity, emptyClientActivity, emptySourceActivity, markPollHealth, readActivity, writeActivity } from "./activity.ts";
-import { parseEvery, pollSource, type Fetcher, type PollWindow } from "./poll.ts";
+import { parseEvery, pollSource, pollWindowError, type Fetcher, type PollWindow } from "./poll.ts";
 import { readPollState, rememberSightings, writePollState, type Sighting } from "./poll-state.ts";
 import { checkConnection, checkRepo, type Check, type ConnectionCheck, type FetchLike } from "./verify.ts";
 import { herdrSpaces, loadSpaceRegistry, spaceList as spaceListOf, writeSpaces, type SpaceRegistry } from "./spaces.ts";
@@ -706,22 +706,22 @@ export class CollieService {
     const state = activity.sources;
     const now = (this.#options.now ?? (() => new Date()))();
     const replay = window && (window.since !== undefined || window.until !== undefined) ? window : undefined;
-    if (replay?.since !== undefined && !Number.isFinite(Date.parse(replay.since))) throw new Error(`since is not a valid timestamp: ${replay.since}`);
-    if (replay?.until !== undefined && !Number.isFinite(Date.parse(replay.until))) throw new Error(`until is not a valid timestamp: ${replay.until}`);
-    if (replay?.until !== undefined && replay.since === undefined) throw new Error("until requires since");
-    if (replay?.since !== undefined && replay.until !== undefined && Date.parse(replay.until) < Date.parse(replay.since)) throw new Error("until is before since");
+    const windowError = pollWindowError(replay);
+    if (windowError) throw new Error(windowError);
     const polled: Json = {};
     for (const [name, source] of Object.entries(config.sources)) {
       if (source.enabled === false) continue;
       if (force && force !== name) continue;
-      const manual = Boolean(force) || Boolean(replay);
-      if (source.paused === true && !manual) {
+      // Naming a source makes an explicit poll (including one on a paused source); a window with
+      // no name replays every source that is not paused.
+      const named = Boolean(force);
+      if (source.paused === true && !named) {
         polled[name] = { skipped: "paused" };
         continue;
       }
       const record = state[name] ?? emptySourceActivity();
       const due = now.getTime() - (record.last_polled_at ? Date.parse(record.last_polled_at) : 0) >= parseEvery(config.poll?.every);
-      if (!manual && !due) continue;
+      if (!named && !replay && !due) continue;
       record.last_polled_at = now.toISOString();
       const connection = config.connections[source.connection ?? ""];
       const token = connection ? credentialOf(connection) : "";
@@ -729,6 +729,7 @@ export class CollieService {
         record.last_error = !connection || connection.enabled === false
           ? `source names no enabled connection (${source.connection ?? "none"})`
           : `connection ${source.connection} has no token in the vault (token_ref)`;
+        record.last_warnings = [];
         markPollHealth(record, false, now.toISOString());
         state[name] = record;
         polled[name] = { error: record.last_error };
@@ -740,9 +741,9 @@ export class CollieService {
         ...(replay?.since !== undefined ? { since: replay.since } : {}),
         ...(replay?.until !== undefined ? { until: replay.until } : {}),
       });
-      // The backfill is complete when the read itself had no errors; a downstream pipeline
-      // refusal must not pin `since` forever and flood every later tick with duplicates.
-      const readOk = result.errors.length === 0;
+      // The backfill is complete when the read itself had no errors; an item that failed
+      // conversion or a downstream pipeline refusal must not pin `since` forever.
+      const readOk = result.readErrors.length === 0;
       for (const repo of result.refused) {
         this.#notifyUnattributed({ source: connection.provider ?? "gitlab", subject: repo, type: "poll.refused" });
       }
@@ -761,10 +762,15 @@ export class CollieService {
       }
       const rememberedState = readPollState(this.db, name);
       rememberSightings(rememberedState, accepted);
-      if (result.window.backfill && readOk && typeof source.since === "string") rememberedState.since_applied = source.since;
+      if (result.window.backfill && readOk && typeof source.since === "string") {
+        rememberedState.since_applied = source.since;
+        if (result.warnings.length) rememberedState.since_warnings = result.warnings;
+        else delete rememberedState.since_warnings;
+      }
       writePollState(this.db, name, rememberedState);
       record.counts.refused += result.refused.length;
       record.last_error = result.errors.length ? result.errors.join("; ").slice(0, 500) : null;
+      record.last_warnings = result.warnings;
       markPollHealth(record, record.last_error === null, now.toISOString());
       state[name] = record;
       polled[name] = {
@@ -832,10 +838,21 @@ export class CollieService {
   ingressView(): Json {
     try {
       const config = loadIngressConfig(this.configDir);
+      const activity = readActivity(this.db);
+      // A truncated one-time backfill stays visible on the source's row even after steady polls.
+      for (const [name, source] of Object.entries(config.sources)) {
+        const record = activity.sources[name];
+        if (!record) continue;
+        const polled = readPollState(this.db, name);
+        const since = typeof source.since === "string" && source.since ? source.since : null;
+        if (since && polled.since_applied === since && polled.since_warnings?.length) {
+          record.since_warnings = polled.since_warnings;
+        }
+      }
       return {
         connections: config.connections, sources: config.sources, apps: config.apps,
         poll: config.poll, checks: this.#checks, secrets_error: this.#secretsError,
-        activity: readActivity(this.db), listener: this.listener,
+        activity, listener: this.listener,
       };
     } catch {
       return {
@@ -865,6 +882,7 @@ export class CollieService {
       sources: Object.entries(config.sources).map(([name, source]) => {
         const polled = readPollState(this.db, name);
         const since = typeof source.since === "string" && source.since ? source.since : null;
+        const backfill = Boolean(since) && polled.since_applied === since;
         return {
           name,
           connection: source.connection ?? null,
@@ -876,6 +894,7 @@ export class CollieService {
           since,
           since_applied: polled.since_applied ?? null,
           backfill_pending: Boolean(since) && polled.since_applied !== since,
+          since_warnings: backfill && polled.since_warnings?.length ? polled.since_warnings : [],
           paused: source.paused === true,
           enabled: source.enabled !== false,
           activity: activity[name] ?? null,
@@ -2992,6 +3011,7 @@ export class CollieService {
 export function readApiAdminKey(stateDir: string): string {
   try {
     const api = JSON.parse(readFileSync(join(stateDir, "api.json"), "utf8"));
+    if (typeof api?.state_dir === "string" && resolve(api.state_dir) !== resolve(stateDir)) return "";
     return typeof api?.admin_key === "string" ? api.admin_key : "";
   } catch {
     return "";

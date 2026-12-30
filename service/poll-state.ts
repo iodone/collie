@@ -15,6 +15,8 @@ export type PollState = {
   objects: Record<string, SeenObject>;
   /** The source's configured `since` that has already been used for its first poll. */
   since_applied?: string;
+  /** What that one-time backfill reported as warnings (e.g. a truncated page list). */
+  since_warnings?: string[];
 };
 
 /** Bounded: a source that reads thousands of objects must not grow this file without limit. */
@@ -37,6 +39,9 @@ export function readPollState(db: Database, source: string): PollState {
     version: 1,
     objects: state.objects ?? {},
     ...(typeof state.since_applied === "string" && state.since_applied ? { since_applied: state.since_applied } : {}),
+    ...(Array.isArray(state.since_warnings) && state.since_warnings.length
+      ? { since_warnings: state.since_warnings.map(String) }
+      : {}),
   };
 }
 
@@ -53,6 +58,7 @@ export function writePollState(db: Database, source: string, state: PollState): 
     version: 1,
     objects: state.objects,
     ...(state.since_applied ? { since_applied: state.since_applied } : {}),
+    ...(state.since_warnings?.length ? { since_warnings: state.since_warnings } : {}),
   }, source);
 }
 
