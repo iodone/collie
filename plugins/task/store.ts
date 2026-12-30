@@ -189,13 +189,13 @@ export function openStore(root: StoreRoot, loc: Loc, write = true): Store {
   let newPrefix = false;
   if (write && !data.prefix) {
     const taken = prefixesInUse(root, slug);
-    const base = autoPrefix(basename(loc.folder));
+    const base = autoPrefix(basename(folder));
     let candidate = base;
     for (let n = 2; taken[candidate]; n++) candidate = `${base}${n}`;
     data.prefix = candidate;
     newPrefix = dirty = Boolean(data.tasks.length) || Boolean(existing);
   }
-  const prefixNow = (): string => data.prefix || autoPrefix(basename(loc.folder));
+  const prefixNow = (): string => data.prefix || autoPrefix(basename(folder));
   /** Writes what changed and keeps the list open: the state the database shows catches up with
    *  the flow before it starts something a reader can see. */
   const flush = (): void => {

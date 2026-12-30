@@ -113,6 +113,7 @@ describe("ported store", () => {
       first.dirty = true;
       first.close(true);
       expect(first.loc.folder).toBe(folder);
+      expect(first.prefix).toBe("FOLD");
       expect(listOf(root, folder).folder).toBe(folder);
       const second = openStore(root, loc);
       expect(second.slug).toBe(storePath(root, folder).slug);
