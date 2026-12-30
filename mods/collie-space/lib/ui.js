@@ -30,6 +30,14 @@ let textSeq = 0;
 // after 400ms): a click must not drop a text caret, while holding enters text selection.
 let selectArmed = true;
 export function setSelectArmed(value) { selectArmed = Boolean(value); }
+// One mod's pages share the clipboard target: a selection made in Inbox is copied through the
+// Chat pane's cmd-c handler when the focused pane is Chat.
+let remembered = "";
+export function rememberSelection(selection) {
+  const text = typeof selection?.text === "string" ? selection.text : "";
+  if (text.trim()) remembered = text;
+}
+export function rememberedSelection() { return remembered; }
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 const hashText = (value) => { let h = 0; for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h.toString(36); };
 // Every word a mod draws is a selectable TextView by default: users expect to drag-select any

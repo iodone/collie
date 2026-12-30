@@ -42,7 +42,7 @@ import { asPerson } from "./core/person.js";
 import { AskCards, linkCtl } from "./cards.js";
 import { chatRequest } from "./core/chat-request.js";
 import * as strips from "./strips.js";
-import { button, copyable, red, green, amber, H, RADIUS, TEXT, setSelectArmed, toast, toastWho, plainError } from "./lib/ui.js";
+import { button, copyable, red, green, amber, H, RADIUS, TEXT, setSelectArmed, rememberSelection, rememberedSelection, toast, toastWho, plainError } from "./lib/ui.js";
 import { noteChatArea } from "./artview.js";
 import { KEY_HOLDER, holdKeys, keysElsewhere } from "./keyholder.js";
 import { SecretCards } from "./secret-card.js";
@@ -3049,7 +3049,7 @@ class Chat extends View {
             this.openTask(k.id, k, cx);
           })
           .child(copyable(k.ref ?? `#${k.id}`, { size: 11.5, color: t.foreground, control: true }).on_selection_change((s) => this.noteSelection(k.id, s)))
-          .child(div().min_w(0).truncate().child(copyable(k.title, { size: 11.5, color: t.muted, control: true }).on_selection_change((s) => this.noteSelection(k.id, s)))))), 18, 3);
+          .child(div().min_w(0).child(copyable(k.title, { size: 11.5, color: t.muted, control: true }).on_selection_change((s) => this.noteSelection(k.id, s)).truncate())))), 18, 3);
       case "brief": {
         const open = this.opened.has(x.id);
         // Agent to agent, as a group chat (SHEP-12, SHEP-27): a message another agent sent ("Assistant on Mac mini ·
@@ -3203,6 +3203,7 @@ class Chat extends View {
     }
     const same = this.selection?.rowId === rowId && this.selection.text === text;
     this.selection = { rowId, text };
+    rememberSelection(selection);
     // A right press may clear the view's selection before copyRow() sees it; keep the row's
     // latest selection until the next left press or a newer selection elsewhere.
     this.lastSelection = { rowId, text };
@@ -3237,9 +3238,9 @@ class Chat extends View {
   // the press): copy the settled selection once, as the row's own right press would.
   copySettledSelection(cx) {
     const chosen = this.selection ?? this.lastSelection;
-    if (!chosen?.text) return false;
-    this.copy(chosen.text, chosen.rowId, cx);
-    toast({ title: "Copied", body: "Selected text", level: "info" });
+    const text = chosen?.text ?? rememberedSelection();
+    if (!text) return false;
+    this.copy(text, chosen?.rowId ?? "shared", cx);
     cx.notify();
     return true;
   }
