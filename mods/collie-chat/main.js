@@ -64,6 +64,35 @@ import { LABELS } from "./core/labels.js";
 import Inbox from "./inbox.js";
 import { guardView } from "./lib/log.js";
 
+// macOS text-editing chords the shared Textarea does not provide. Bound as actions because the
+// textarea keeps most keys before they reach on_key_down.
+const MAC_ACTIONS = new Map();
+const MAC_BINDINGS = [];
+for (const [chord, key, mods] of [
+  ["ctrl-a", "a", { control: true }], ["ctrl-e", "e", { control: true }],
+  ["ctrl-f", "f", { control: true }], ["ctrl-b", "b", { control: true }],
+  ["ctrl-p", "p", { control: true }], ["ctrl-n", "n", { control: true }],
+  ["ctrl-d", "d", { control: true }], ["ctrl-h", "h", { control: true }],
+  ["ctrl-k", "k", { control: true }], ["ctrl-w", "w", { control: true }],
+  ["ctrl-t", "t", { control: true }], ["ctrl-y", "y", { control: true }],
+  ["alt-left", "left", { alt: true }], ["alt-right", "right", { alt: true }],
+  ["alt-up", "up", { alt: true }], ["alt-down", "down", { alt: true }],
+  ["alt-backspace", "backspace", { alt: true }], ["alt-delete", "delete", { alt: true }],
+  ["cmd-left", "left", { platform: true }], ["cmd-right", "right", { platform: true }],
+  ["cmd-up", "up", { platform: true }], ["cmd-down", "down", { platform: true }],
+  ["cmd-backspace", "backspace", { platform: true }], ["cmd-delete", "delete", { platform: true }],
+  ["shift-ctrl-f", "f", { control: true, shift: true }], ["shift-ctrl-b", "b", { control: true, shift: true }],
+  ["shift-ctrl-p", "p", { control: true, shift: true }], ["shift-ctrl-n", "n", { control: true, shift: true }],
+  ["shift-alt-left", "left", { alt: true, shift: true }], ["shift-alt-right", "right", { alt: true, shift: true }],
+  ["shift-alt-up", "up", { alt: true, shift: true }], ["shift-alt-down", "down", { alt: true, shift: true }],
+  ["shift-cmd-left", "left", { platform: true, shift: true }], ["shift-cmd-right", "right", { platform: true, shift: true }],
+  ["shift-cmd-up", "up", { platform: true, shift: true }], ["shift-cmd-down", "down", { platform: true, shift: true }],
+]) {
+  const action = `chat_mac_${MAC_ACTIONS.size}`;
+  MAC_ACTIONS.set(action, { key, mods });
+  MAC_BINDINGS.push({ keystroke: chord, action });
+}
+
 // One door to the service: the client. A mod runs in a sandbox with no network of its own, so the
 // client goes out through Herdr's bridge — `exec` of the installed `collie` — and says what a
 // failure was: refused, unreachable, malformed or timed out.
@@ -338,6 +367,11 @@ class Chat extends View {
           { keystroke: "shift-enter", action: "chat_find_prev", context: `chat_find > ${ctx}` },
           { keystroke: "up", action: "chat_recall_up", context: `chat_recall > ${ctx}` },
           { keystroke: "down", action: "chat_recall_down", context: `chat_recall > ${ctx}` });
+      }
+      for (const base of ["chat_composer", "chat_slash", "chat_recall"]) {
+        for (const ctx of ["Input", "TextArea", "Textarea"]) {
+          for (const b of MAC_BINDINGS) keys.push({ ...b, context: `${base} > ${ctx}` });
+        }
       }
       try { cx.bind_keys(keys); } catch {}
     }
@@ -3014,8 +3048,8 @@ class Chat extends View {
             if (this.press?.dragged || Date.now() - (this.press?.at ?? 0) > 400) return;
             this.openTask(k.id, k, cx);
           })
-          .child(copyable(k.ref ?? `#${k.id}`, { size: 11.5, color: t.foreground, control: true }))
-          .child(div().min_w(0).truncate().child(copyable(k.title, { size: 11.5, color: t.muted, control: true }))))), 18, 3);
+          .child(copyable(k.ref ?? `#${k.id}`, { size: 11.5, color: t.foreground, control: true }).on_selection_change((s) => this.noteSelection(k.id, s)))
+          .child(div().min_w(0).truncate().child(copyable(k.title, { size: 11.5, color: t.muted, control: true }).on_selection_change((s) => this.noteSelection(k.id, s)))))), 18, 3);
       case "brief": {
         const open = this.opened.has(x.id);
         // Agent to agent, as a group chat (SHEP-12, SHEP-27): a message another agent sent ("Assistant on Mac mini ·
@@ -3741,6 +3775,17 @@ class Chat extends View {
 
   // macOS text editing chords the shared Textarea does not provide (Ctrl A/E are its own).
   // Returns true when it consumed the key.
+  withMacActions(el) {
+    let out = el;
+    for (const [action, rec] of MAC_ACTIONS) {
+      out = out.on_action(action, (_ev, cx) => {
+        const mods = { shift: false, control: false, alt: false, platform: false, ...rec.mods };
+        if (this.macEditKey({ key: rec.key, modifiers: mods }, cx)) { cx.stop_propagation(); cx.notify(); }
+      });
+    }
+    return out;
+  }
+
   macEditKey(e, cx) {
     const m = e.modifiers ?? {}, k = String(e.key ?? "").toLowerCase();
     if (!this.box || k.length !== 1 && k !== "left" && k !== "right" && k !== "up" && k !== "down" && k !== "backspace" && k !== "delete") return false;
@@ -3841,7 +3886,7 @@ class Chat extends View {
     const recallable = !list.length && (!this.box.value() || this.recall >= 0);
     const take = (fn) => (_e, cx) => { fn(cx); cx.stop_propagation(); cx.notify(); };
     const sel = Math.min(this.slashSel, Math.max(0, list.length - 1));
-    return div().flex_none().w_full().max_w(COLUMN + 28).mx_auto().px(14).pt(8).child(v_flex().id("chat-composer").w_full().rounded(10).border_1()
+    return div().flex_none().w_full().max_w(COLUMN + 28).mx_auto().px(14).pt(8).child(this.withMacActions(v_flex().id("chat-composer").w_full().rounded(10).border_1()
       // Esc stops a working agent while the box is empty and nothing is open over it.
       .key_context([list.length ? "chat_slash" : recallable ? "chat_recall" : "chat_composer",
         st === "working" && !list.length && !this.box.value().trim() && !this.quote ? "chat_stop" : null].filter(Boolean).join(" "))
@@ -3854,7 +3899,6 @@ class Chat extends View {
       .on_action("chat_recall_down", take(() => this.recallStep(-1)))
       .on_key_down((e, cx) => {
         const k = e.key, m = e.modifiers ?? {};
-        if (this.macEditKey(e, cx)) { cx.stop_propagation(); return; }
         // The "/" list: Up and Down choose, Tab or Enter takes one, Escape closes it.
         if (list.length) {
           const sel = Math.min(this.slashSel, list.length - 1);
@@ -3904,7 +3948,7 @@ class Chat extends View {
         .when(Boolean(this.addr), (el) => el.children(this.pickParts(t, true)))
         .when(!this.addr && this.phase === "fresh" && Boolean(this.choice?.sel) && Boolean(cx), (el) => el.child(this.freshPick(t, cx)))
         // Always Send (SHEP-108): quiet with nothing to send, filled once there is.
-        .child(this.round("chat-send", "mods/collie-chat/send.svg", t, can ? "solid" : "off", can ? (cx) => this.send(cx) : null))));
+        .child(this.round("chat-send", "mods/collie-chat/send.svg", t, can ? "solid" : "off", can ? (cx) => this.send(cx) : null)))));
   }
 
   // ---- alerts ---------------------------------------------------------------------------------

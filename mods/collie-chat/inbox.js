@@ -21,8 +21,17 @@ import { openViewer } from "./lib/artview.js";
 import { guardView } from "./lib/log.js";
 import { client } from "./lib/collie-client.js";
 import { receiptMarkdown, receiptLabel, receiptTitle, receiptProofRefs } from "./core/task-receipts.js";
-import { RADIUS, TEXT, copyable, plainError, setSelectArmed, toast } from "./lib/ui.js";
+import { RADIUS, TEXT, plainError, toast, setSelectArmed, copyable as uiCopyable } from "./lib/ui.js";
 import { LABELS } from "./core/labels.js";
+
+// Every selectable word in Inbox goes through copyable(): its selection must reach the page
+// that owns the cmd-c handler, or the first copy on a freshly opened item finds nothing.
+const inboxViews = new Set();
+function copyable(value, options) {
+  return uiCopyable(value, options).on_selection_change((selection) => {
+    for (const view of inboxViews) view.noteSelection(selection);
+  });
+}
 
 const v = () => div().flex().flex_col();
 const h = () => div().flex().flex_row();
@@ -406,6 +415,7 @@ class Inbox extends View {
     this.pressReleased = true;
     this.selectArmed = false;
     setSelectArmed(false);
+    inboxViews.add(this);
     this.selection = null;
     const kept = ["all", "needs", "todo", "working", "settled"];
     const saved = shared("inbox.filter") ?? "all";
