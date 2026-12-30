@@ -61,7 +61,7 @@ dark, the same as the task dots (`dot.js` uses them). `onStatus()` is text on on
 - Size controls to their words: never truncate a short label.
 - No tooltips: nothing pops up on hover. What people need shows as words; an
   icon-only control on the web keeps an `aria-label`.
-- Text selection is standard: drag to select, Cmd+C to copy, no toast, no right-click copy. Clicking a control still triggers its click; a drag over text is a selection, not a click.
+- Text selection is standard: press and drag to select any character, Cmd+C to copy, no toast, no right-click copy. A single click on a control still triggers its click and never enters selection; a drag over text is a selection, not a click.
 
 Canonical consumers include Inbox, Tabs, Chrome, Settings, Artifacts, Space and worktree dialogs.
 `design/verify.mjs` checks the stabilized tab and dialog rules.

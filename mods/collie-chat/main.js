@@ -277,7 +277,7 @@ class Chat extends View {
     this.wheelAt = 0;
     this.selection = null;
     this.lastSelection = null;
-    this.copyFocus = cx.focus_handle();
+
     // Its placeholder is drawn by composer(): it changes while a card asks ("Reply instead…").
     this.box = TextareaState.new({ placeholder: "" });
     this.box.set_rows(1);
@@ -3920,7 +3920,6 @@ class Chat extends View {
     if (st !== "working") this.stopping = false;
     this.lastWorking = st;
     const root = v_flex().id("chat").size_full().bg(t.background).text_color(t.foreground).text_size(13)
-      .track_focus(this.copyFocus)
       .on_key_down((e, cx) => {
         if (e.keystroke !== "cmd-c" && !(e.modifiers?.platform && e.key?.toLowerCase() === "c")) return;
         if (this.copySettledSelection(cx)) cx.stop_propagation();
@@ -3944,7 +3943,7 @@ class Chat extends View {
         if (off != null && Math.abs(off - (this.scrollSeen ?? 0)) > 0.5) { this.scrollSeen = off; cx.notify(); }
       })
       // Where a press was, for the action buttons, row hit tests and drag vs click.
-      .on_mouse_down("left", (e) => { this.copyFocus?.focus(); this.press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now(), dragged: false }; this.selection = null; this.lastSelection = null; this.rightHandled = false; holdKeys(this.areaKey()); this.pressWin = e.position; this.keepIcons = null; if (e.bounds) this.noteArea(e.bounds); })
+      .on_mouse_down("left", (e) => { this.press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now(), dragged: false }; this.selection = null; this.lastSelection = null; this.rightHandled = false; holdKeys(this.areaKey()); this.pressWin = e.position; this.keepIcons = null; if (e.bounds) this.noteArea(e.bounds); })
       // Files dropped anywhere on the chat go with the next message.
       .on_drop((e, cx) => { this.addFiles(attach.paths(e.paths ?? [])); this.saveSoon(cx); this.box.focus(); cx.notify(); });
 
