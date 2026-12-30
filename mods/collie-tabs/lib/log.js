@@ -179,6 +179,37 @@ export function droppedReports() {
   return dropped;
 }
 
+/** Record one ordinary event for a mod (level: debug/info/warn/error); low-frequency lifecycle events only. */
+export function logEvent(level, event, fields = {}) {
+  const mod = fields?.mod ?? currentGuardContext()?.mod ?? "unknown";
+  return modLog(mod, event, { ...fields, level: fields.level ?? level });
+}
+
+export function logInfo(event, fields = {}) {
+  return logEvent("info", event, fields);
+}
+
+export function logWarn(event, fields = {}) {
+  return logEvent("warn", event, fields);
+}
+
+export function logError(event, fields = {}, error) {
+  let details = fields;
+  let thrown = error;
+  if (thrown === undefined && (details instanceof Error || typeof details === "string")) {
+    thrown = details;
+    details = {};
+  }
+  const payload = { ...(details && typeof details === "object" ? details : {}) };
+  if (thrown !== undefined) {
+    const normalized = normalizeError(thrown);
+    payload.error_class = payload.error_class ?? normalized.error_class;
+    payload.stack = payload.stack ?? normalized.stack;
+    if (payload.msg === undefined && normalized.message) payload.msg = normalized.message;
+  }
+  return logEvent("error", event, payload);
+}
+
 /** Record a crash record for one error, attributed to the mod in context. */
 export function reportCrash(error, context = {}) {
   const mod = typeof context === "string" ? context : context?.mod ?? "unknown";

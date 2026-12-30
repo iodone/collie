@@ -1,10 +1,12 @@
-// The one log sink: `~/.local/state/collie/logs/` with `service.jsonl`, `mod-<name>.jsonl` and
-// `crashes.jsonl`. The service writes directly; mods and scripts write through `collie log write`
-// (the service's /log/write route), and when the service is down the CLI drops one file per record
-// into `logs/incoming/`, which the next service tick merges. Files are capped and rotated on the
-// existing service tick. IO only; the record shape lives in core/log.js.
+// The one log sink: `~/.local/state/collie/logs/<UTC+8 date>/` with `service.jsonl`,
+// `mod-<name>.jsonl` and `crashes.jsonl`. The service writes directly; mods and scripts write
+// through `collie log write` (the service's /log/write route), and when the service is down the CLI
+// drops one file per record into `logs/incoming/`, which the next service tick merges. Files are
+// capped, rotated and pruned on the existing service tick. IO only; the record shape lives in
+// core/log.js.
 
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -12,8 +14,15 @@ import { buildRecord, stripAnsi } from "../core/log.js";
 
 type Json = Record<string, any>;
 
-export const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 export const INCOMING_MAX = 500;
+export const RETENTION_DAYS = 14;
+export const TOTAL_MAX_BYTES = 256 * 1024 * 1024;
+/** Logs are partitioned by UTC+8 calendar day, independent of the host timezone. */
+export const LOG_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const LOG_FILE_RE = /\.jsonl(?:\.\d+)?$/;
 
 export type LoggerDefaults = {
   source?: string;
@@ -54,6 +63,25 @@ export function logDir(stateDir: string): string {
   return join(stateDir, "logs");
 }
 
+/** UTC+8 calendar day (`YYYY-MM-DD`) for a record timestamp, epoch ms, or Date. */
+export function logDateKey(value: unknown = Date.now()): string {
+  let at = Number.NaN;
+  if (value instanceof Date) at = value.getTime();
+  else if (typeof value === "number") at = value;
+  else if (typeof value === "string") at = Date.parse(value);
+  if (!Number.isFinite(at)) at = Date.now();
+  return new Date(at + LOG_TZ_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+export function dayLogDir(stateDir: string, date = logDateKey()): string {
+  return join(logDir(stateDir), date);
+}
+
+/** Absolute path of the current day's file for one sink name, e.g. `service.jsonl`. */
+export function currentLogFile(stateDir: string, name = "service.jsonl"): string {
+  return join(dayLogDir(stateDir), name);
+}
+
 export function incomingDir(stateDir: string): string {
   return join(logDir(stateDir), "incoming");
 }
@@ -85,8 +113,12 @@ export function normalizeRecord(input: Json, defaults: LoggerDefaults = {}): Jso
   return record;
 }
 
+export function logRelPathFor(record: Json): string {
+  return `${logDateKey(record.ts)}/${logFileFor(record)}`;
+}
+
 export function appendRecord(stateDir: string, record: Json): string {
-  const dir = logDir(stateDir);
+  const dir = dayLogDir(stateDir, logDateKey(record.ts));
   mkdirSync(dir, { recursive: true });
   const path = join(dir, logFileFor(record));
   appendFileSync(path, `${JSON.stringify(record)}\n`, "utf8");
@@ -206,43 +238,152 @@ export function mergeIncoming(stateDir: string): number {
 /** A size cap per JSONL file: over the cap, the file becomes `<name>.1` (replacing the old one). */
 export function rotateLogs(stateDir: string, maxBytes = DEFAULT_MAX_BYTES): string[] {
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) return [];
-  const dir = logDir(stateDir);
-  let names: string[];
-  try {
-    names = readdirSync(dir).filter((name) => name.endsWith(".jsonl")).sort();
-  } catch {
-    return [];
-  }
+  const root = logDir(stateDir);
+  let dates: string[];
+  try { dates = readdirSync(root).filter((name) => DAY_RE.test(name)).sort(); } catch { return []; }
   const rotated: string[] = [];
-  for (const name of names) {
-    const path = join(dir, name);
-    let size = 0;
-    try { size = statSync(path).size; } catch { continue; }
-    if (size <= maxBytes) continue;
-    const backup = `${path}.1`;
-    rmSync(backup, { force: true });
-    renameSync(path, backup);
-    rotated.push(name);
+  for (const date of dates) {
+    const dir = join(root, date);
+    let names: string[];
+    try { names = readdirSync(dir).filter((name) => name.endsWith(".jsonl")).sort(); } catch { continue; }
+    for (const name of names) {
+      const path = join(dir, name);
+      let size = 0;
+      try { size = statSync(path).size; } catch { continue; }
+      if (size <= maxBytes) continue;
+      const backup = `${path}.1`;
+      rmSync(backup, { force: true });
+      renameSync(path, backup);
+      rotated.push(`${date}/${name}`);
+    }
   }
   return rotated;
 }
 
-const LOG_FILE_RE = /\.jsonl(?:\.\d+)?$/;
+/** Migrate the old flat `logs/*.jsonl` and `service.log` into daily folders; idempotent. */
+export function migrateLegacyLogs(stateDir: string): { records: number; removed: string[] } {
+  const root = logDir(stateDir);
+  const removed: string[] = [];
+  let records = 0;
+  let entries: Dirent[] = [];
+  try { entries = readdirSync(root, { withFileTypes: true }); } catch { /* no logs dir yet */ }
+  for (const entry of entries) {
+    if (!entry.isFile() || !LOG_FILE_RE.test(entry.name)) continue;
+    const path = join(root, entry.name);
+    let text = "";
+    let fallbackTs = new Date().toISOString();
+    try {
+      text = readFileSync(path, "utf8");
+      fallbackTs = new Date(statSync(path).mtimeMs).toISOString();
+    } catch { continue; }
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let record: Json;
+      try { record = JSON.parse(line); } catch { continue; }
+      if (!record || typeof record !== "object" || Array.isArray(record)) continue;
+      if (!record.ts) record.ts = fallbackTs;
+      try { appendRecord(stateDir, record); records += 1; } catch { /* keep legacy file if a record failed */ }
+    }
+    rmSync(path, { force: true });
+    removed.push(entry.name);
+  }
+  const legacyService = join(stateDir, "service.log");
+  try {
+    const text = readFileSync(legacyService, "utf8");
+    const fallbackTs = new Date(statSync(legacyService).mtimeMs).toISOString();
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      appendRecord(stateDir, normalizeRecord({
+        ts: fallbackTs,
+        level: "info",
+        event: "service.legacy_stdout",
+        source: "service",
+        component: "service",
+        surface: "service",
+        msg: line,
+      }));
+      records += 1;
+    }
+    rmSync(legacyService, { force: true });
+    removed.push("service.log");
+  } catch { /* no legacy service.log */ }
+  try {
+    const settingsLog = join(stateDir, "settings-page.log");
+    if (statSync(settingsLog).isFile()) {
+      rmSync(settingsLog, { force: true });
+      removed.push("settings-page.log");
+    }
+  } catch { /* no legacy settings-page.log */ }
+  return { records, removed };
+}
+
+/** Keep 14 UTC+8 days and cap the whole sink; oldest day folders are removed first. */
+export function pruneLogs(stateDir: string, options: { keepDays?: number; totalBytes?: number; now?: number } = {}): string[] {
+  const keepDays = options.keepDays ?? RETENTION_DAYS;
+  const totalBytes = options.totalBytes ?? TOTAL_MAX_BYTES;
+  const now = options.now ?? Date.now();
+  const root = logDir(stateDir);
+  const today = logDateKey(now);
+  const cutoff = logDateKey(now - Math.max(0, keepDays - 1) * DAY_MS);
+  let dates: string[] = [];
+  try { dates = readdirSync(root).filter((name) => DAY_RE.test(name)).sort(); } catch { return []; }
+  const removed: string[] = [];
+  const remaining: string[] = [];
+  for (const date of dates) {
+    if (date < cutoff) {
+      rmSync(join(root, date), { recursive: true, force: true });
+      removed.push(date);
+    } else remaining.push(date);
+  }
+  if (totalBytes > 0 && remaining.length) {
+    const sizeOf = (date: string): number => {
+      const dir = join(root, date);
+      let total = 0;
+      try {
+        for (const name of readdirSync(dir)) {
+          try { total += statSync(join(dir, name)).size; } catch { /* skip */ }
+        }
+      } catch { /* skip */ }
+      return total;
+    };
+    const sizes = new Map(remaining.map((date) => [date, sizeOf(date)]));
+    let total = [...sizes.values()].reduce((sum, value) => sum + value, 0);
+    for (const date of [...remaining]) {
+      if (total <= totalBytes || date === today) break;
+      rmSync(join(root, date), { recursive: true, force: true });
+      removed.push(date);
+      total -= sizes.get(date) ?? 0;
+      sizes.delete(date);
+    }
+  }
+  return removed;
+}
 
 /** Every record in the sink (including rotated files), oldest first; optionally since an epoch ms. */
 export function readRecords(stateDir: string, options: { since?: number } = {}): Json[] {
-  const dir = logDir(stateDir);
-  let names: string[];
-  try {
-    names = readdirSync(dir).filter((name) => LOG_FILE_RE.test(name)).sort();
-  } catch {
-    return [];
+  const root = logDir(stateDir);
+  const sinceDate = options.since !== undefined ? logDateKey(options.since) : null;
+  const files: string[] = [];
+  let dates: string[] = [];
+  try { dates = readdirSync(root).filter((name) => DAY_RE.test(name)).sort(); } catch { /* no logs yet */ }
+  for (const date of dates) {
+    if (sinceDate && date < sinceDate) continue;
+    const dir = join(root, date);
+    let names: string[] = [];
+    try { names = readdirSync(dir).filter((name) => LOG_FILE_RE.test(name)).sort(); } catch { continue; }
+    for (const name of names) files.push(join(dir, name));
   }
+  // Flat files are read too so a sink not yet migrated still answers the same query.
+  try {
+    for (const name of readdirSync(root).filter((name) => LOG_FILE_RE.test(name)).sort()) {
+      files.push(join(root, name));
+    }
+  } catch { /* no legacy files */ }
   const rows: { record: Json; index: number }[] = [];
   let index = 0;
-  for (const name of names) {
+  for (const path of files) {
     let text = "";
-    try { text = readFileSync(join(dir, name), "utf8"); } catch { continue; }
+    try { text = readFileSync(path, "utf8"); } catch { continue; }
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
       let record: Json;

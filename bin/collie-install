@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import {
   accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync,
-  readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeSync,
+  readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -170,6 +170,17 @@ function sourceFiles(source: string): Map<string, string> {
   if (!isFile(addon)) throw new InstallError(`addons.json is missing from ${source}`);
   files.set(`${APP}/lib/addons/${NAME}.json`, addon);
   return files;
+}
+
+function writeUnitFile(path: string, data: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  // ~/Library/LaunchAgents is commonly root-owned while the existing plist is writable: a temp
+  // file can be created only when the directory allows it, so overwrite an existing file in place.
+  if (existsSync(path)) {
+    writeFileSync(path, data);
+    return;
+  }
+  atomicWrite(path, data, 0o644);
 }
 
 function atomicWrite(path: string, data: Buffer | string, mode = 0o644): void {
@@ -513,9 +524,8 @@ function removeEmptyParents(path: string, stop: string, preserve: string): void 
 
 // ---- the service's own unit ----------------------------------------------------------------------
 
-function serviceUnit(root: string, bun: string, main: string): { path: string; text: string } {
+function serviceUnit(root: string, bun: string, program: string): { path: string; text: string } {
   const state = stateDir(root);
-  const log = join(state, "service.log");
   const envPath = `${root}/.local/bin:${root}/.config/herdr-app/bin:${dirname(bun)}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin`;
   if (platform() === "darwin") {
     const label = "dev.collie.service";
@@ -525,7 +535,7 @@ function serviceUnit(root: string, bun: string, main: string): { path: string; t
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>${label}</string>
-  <key>ProgramArguments</key><array><string>${bun}</string><string>${main}</string></array>
+  <key>ProgramArguments</key><array><string>${bun}</string><string>${program}</string></array>
   <key>EnvironmentVariables</key><dict>
     <key>HOME</key><string>${root}</string>
     <key>HERDR_INBOX_STATE</key><string>${state}</string>
@@ -533,8 +543,6 @@ function serviceUnit(root: string, bun: string, main: string): { path: string; t
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>${log}</string>
-  <key>StandardErrorPath</key><string>${log}</string>
 </dict></plist>
 `,
     };
@@ -546,7 +554,7 @@ Description=Collie background service
 After=network-online.target
 
 [Service]
-ExecStart=${bun} ${main}
+ExecStart=${bun} ${program}
 Environment=HOME=${root}
 Environment=HERDR_INBOX_STATE=${state}
 Environment=PATH=${envPath}
@@ -557,6 +565,31 @@ RestartSec=2
 WantedBy=default.target
 `,
   };
+}
+
+function logDateKey(now: number = Date.now()): string {
+  return new Date(now + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function serviceProgram(root: string): string {
+  return targetPath(root, `${RUNTIME}/service/runner.ts`);
+}
+
+/** Bootout then bootstrap can race while launchd is still unloading the old job; retry briefly. */
+async function bootstrapUnit(unitFile: string): Promise<number> {
+  const target = `gui/${process.getuid?.() ?? 0}`;
+  Bun.spawnSync(["launchctl", "bootout", `${target}/dev.collie.service`], { stdout: "ignore", stderr: "ignore" });
+  let code = 1;
+  let detail = "";
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const result = Bun.spawnSync(["launchctl", "bootstrap", target, unitFile], { stdin: "inherit", stdout: "pipe", stderr: "pipe" });
+    code = result.exitCode ?? 1;
+    if (code === 0) return 0;
+    detail = new TextDecoder().decode(result.stderr ?? new Uint8Array()).trim();
+    await Bun.sleep(100);
+  }
+  if (detail) err(detail);
+  return code;
 }
 
 /** launchctl / systemctl for the unit; nothing to do for a root that is not this machine's. A start
@@ -577,7 +610,7 @@ async function serviceControl(root: string, action: "start" | "stop"): Promise<n
 
 /** Where this root's unit lives, whether or not it has been written. */
 function unitPath(root: string): string {
-  return targetPath(root, serviceUnit(root, Bun.which("bun") ?? "bun", targetPath(root, `${RUNTIME}/service/main.ts`)).path);
+  return targetPath(root, serviceUnit(root, Bun.which("bun") ?? "bun", serviceProgram(root)).path);
 }
 
 /** The state directory in force: COLLIE_STATE_DIR/HERDR_INBOX_STATE when set, else the root's default. */
@@ -716,8 +749,17 @@ async function install(args: Args, sourceOverride?: string): Promise<number> {
   // old one until it restarts, and a CLI that reads an address the old process never wrote cannot
   // work at all. A machine that has no unit yet is left alone.
   if (root === homedir() && existsSync(unitPath(root))) {
+    const bun = Bun.which("bun") ?? "bun";
+    const unit = serviceUnit(root, bun, serviceProgram(root));
+    const unitFile = targetPath(root, unit.path);
+    writeUnitFile(unitFile, unit.text);
     out("service: restarting with the installed code");
-    if (await serviceControl(root, "start")) out("service: could not restart it; run `collie service start`");
+    if (platform() === "darwin") {
+      if (await bootstrapUnit(unitFile)) out("service: could not restart it; run `collie service start`");
+    } else {
+      Bun.spawnSync(["systemctl", "--user", "daemon-reload"], { stdout: "ignore", stderr: "ignore" });
+      if (await serviceControl(root, "start")) out("service: could not restart it; run `collie service start`");
+    }
   }
   return doctor(args);
 }
@@ -760,8 +802,9 @@ async function doctor(args: Args): Promise<number> {
   check(isDir(source), `source checkout exists: ${source}`);
   const state = stateDir(root);
   check(isDir(state), `state directory exists: ${state}`);
-  out(`logs: ${join(state, "logs", "service.jsonl")}`);
+  out(`logs: ${join(state, "logs", logDateKey(), "{service,crashes,mod-*}.jsonl")}`);
   check(isFile(targetPath(root, `${RUNTIME}/service/main.ts`)), "background service entry is installed");
+  check(isFile(serviceProgram(root)), "background service runner is installed");
   try {
     readJson(join(state, "ruleset.json"));
     check(true, "initial ruleset is valid JSON");
@@ -905,22 +948,21 @@ async function serviceInstall(args: Args): Promise<number> {
   const bun = Bun.which("bun");
   if (!bun) throw new InstallError("bun is required for collie service");
   const main = targetPath(root, `${RUNTIME}/service/main.ts`);
+  const program = serviceProgram(root);
   if (!isFile(main)) throw new InstallError(`missing service entry: ${main}`);
-  const unit = serviceUnit(root, bun, main);
+  if (!isFile(program)) throw new InstallError(`missing service runner: ${program}`);
+  const unit = serviceUnit(root, bun, program);
   const path = targetPath(root, unit.path);
   if (args.dryRun) {
     out(`would write ${path}`);
     return 0;
   }
   ensureStateRuleset(root, targetPath(root, `${STATE}/ruleset.json`));
-  mkdirSync(dirname(path), { recursive: true });
-  atomicWrite(path, unit.text, 0o644);
+  writeUnitFile(path, unit.text);
   out(path);
   if (root !== homedir()) return 0;
   if (platform() === "darwin") {
-    const target = `gui/${process.getuid?.() ?? 0}`;
-    Bun.spawnSync(["launchctl", "bootout", `${target}/dev.collie.service`], { stdout: "ignore", stderr: "ignore" });
-    return Bun.spawnSync(["launchctl", "bootstrap", target, path], { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
+    return await bootstrapUnit(path);
   }
   Bun.spawnSync(["systemctl", "--user", "daemon-reload"], { stdout: "ignore", stderr: "ignore" });
   return Bun.spawnSync(["systemctl", "--user", "enable", "--now", "collie.service"], { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
@@ -930,8 +972,7 @@ async function serviceUninstall(args: Args): Promise<number> {
   const root = realRoot(args.root);
   validateRoot(root);
   const bun = Bun.which("bun") ?? "bun";
-  const main = targetPath(root, `${RUNTIME}/service/main.ts`);
-  const path = targetPath(root, serviceUnit(root, bun, main).path);
+  const path = targetPath(root, serviceUnit(root, bun, serviceProgram(root)).path);
   if (root === homedir()) await serviceControl(root, "stop");
   if (existsSync(path) && !args.dryRun) unlinkSync(path);
   out(path);

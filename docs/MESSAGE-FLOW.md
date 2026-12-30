@@ -108,7 +108,7 @@ spawn 时渲染 brief（可信指令 + 指向**不可信正文**的 `data_ref` +
 | `api.json` | HTTP API 的 `{host, port, at, code_mtime, admin_key}`（0600），CLI 和 client 读它 |
 | `settings-snapshot.json` | Settings 窗口读的解析后配置 |
 | `incoming/` | 丢文件式的输入 |
-| `policy-initialized`、`service.log` | 一次性标记、日志 |
+| `policy-initialized`、`logs/YYYY-MM-DD/` | 一次性标记、统一日志（UTC+8 按天） |
 
 正文不落盘：它在承载它的事实里，`data_ref` 指向那个事实，`collie message read <ref>` 点查并核对摘要。
 

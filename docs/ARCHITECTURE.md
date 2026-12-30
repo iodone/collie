@@ -243,7 +243,7 @@ Inbox 是读时投影，只有两样东西——**Task 的状态**和**待确认
 | `settings-snapshot.json` | service | Settings 页的读时快照 |
 | `policy-initialized` | service | 一次性标记 |
 | `incoming/` | 外部 | 丢文件式的输入，service 轮询消费 |
-| `service.log`、`settings-page.log` | service / mod | 日志 |
+| `logs/YYYY-MM-DD/{service,crashes,mod-*}.jsonl` | service / runner / mod | 统一日志（UTC+8 按天）；`incoming/` 为服务离线缓存；见 `ONCALL.md` |
 | `~/.config/collie/**` | 人 / installer | 配置：`roles/`、`playbooks/`、`skills/`、`assistant.json`、`settings.json`、`sources.json`、`workspaces.json`、`ruleset.json` |
 | `~/.local/share/collie/templates/` | installer | system role prompt |
 | `artifacts/files/`、worktrees | `collie artifact` / git | 内容与未提交代码 |

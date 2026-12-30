@@ -34,7 +34,7 @@ mock.module("gpui-base", () => ({
   TextareaState: { new: () => fakeInputState() },
 }));
 
-const { guard, guardView, modLog } = await import("../lib/log.js");
+const { guard, guardView, modLog, logEvent, logError } = await import("../lib/log.js");
 const otherMod = await import("../../collie-chat/lib/log.js");
 const { TextareaState } = await import("gpui-base");
 mock.restore();
@@ -106,6 +106,20 @@ describe("the shared mod log guard", () => {
     expect(() => strict()).toThrow("strict boom");
     await settle();
     expect(submitted(state.execs[0])).toMatchObject({ source: "crash", error_class: "Error", event: "strict" });
+  });
+
+  test("logEvent and logError use the mod sink with level and normalized error", async () => {
+    state.execs = [];
+    await logEvent("warn", "cache.miss", { mod: "collie-demo", space: "sp2", msg: "stale" });
+    await logError("render.fail", { mod: "collie-demo" }, new TypeError("bad render"));
+    expect(state.execs).toHaveLength(2);
+    expect(submitted(state.execs[0])).toMatchObject({
+      source: "mod:collie-demo", event: "cache.miss", level: "warn", space: "sp2", msg: "stale",
+    });
+    expect(submitted(state.execs[1])).toMatchObject({
+      source: "mod:collie-demo", event: "render.fail", level: "error", error_class: "TypeError",
+    });
+    expect(submitted(state.execs[1]).msg).toContain("bad render");
   });
 
   test("modLog writes a plain mod record with the shared keys", async () => {

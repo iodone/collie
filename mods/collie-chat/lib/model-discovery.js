@@ -72,5 +72,5 @@ const out = models.map((model) => {
     fast: false,
   };
 });
-console.log(JSON.stringify(out));
+process.stdout.write(JSON.stringify(out) + "\n");
 `;

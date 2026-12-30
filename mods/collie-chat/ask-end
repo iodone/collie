@@ -64,5 +64,5 @@ const result = results[use ?? last ?? ""];
 if (result) {
   const words = JSON.stringify(result.content);
   const refused = result.is_error && ["doesn't want to proceed", "rejected", "interrupted"].some((word) => words.includes(word));
-  console.log(refused ? "declined" : "answered");
+  process.stdout.write(`${refused ? "declined" : "answered"}\n`);
 }

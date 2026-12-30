@@ -90,8 +90,8 @@ import { machineHold } from "../plugins/machine/sample.ts";
 import { machineOf } from "../plugins/herdr/launch.ts";
 import { LABELS } from "../kernel/labels.ts";
 import {
-  DEFAULT_MAX_BYTES as LOG_DEFAULT_MAX_BYTES, appendRecord, createLogger, installCrashHandlers, logFileFor, mergeIncoming,
-  normalizeRecord, rotateLogs, type Logger,
+  DEFAULT_MAX_BYTES as LOG_DEFAULT_MAX_BYTES, appendRecord, createLogger, currentLogFile, installCrashHandlers,
+  logRelPathFor, mergeIncoming, migrateLegacyLogs, normalizeRecord, pruneLogs, rotateLogs, type Logger,
 } from "./log.ts";
 import {
   DEFAULT_POLICY, isPushedCopy, knownSpaces, layerObject, machineKey, MACHINE_KEYS, normalizeAssistantRunner, NOTIFY_KEYS, POLICY_MAX,
@@ -1210,7 +1210,7 @@ export class CollieService {
     });
     return {
       root: this.stateDir,
-      logs: join(this.stateDir, "logs", "service.jsonl"),
+      logs: currentLogFile(this.stateDir),
       service: { running: true, pid: process.pid, state_dir: this.stateDir },
       core, app, assistants,
     };
@@ -1226,7 +1226,7 @@ export class CollieService {
       const source = typeof item.source === "string" && item.source ? item.source : "service";
       const record = normalizeRecord(item, { source, surface: item.surface ?? "cli" });
       appendRecord(this.stateDir, record);
-      files.add(logFileFor(record));
+      files.add(logRelPathFor(record));
       written += 1;
     }
     return { written, files: [...files] };
@@ -2501,6 +2501,9 @@ export class CollieService {
     try { mergeIncoming(this.stateDir); } catch (error) {
       this.log.error("logs.merge_failed", { msg: `collie log merge failed: ${error instanceof Error ? error.message : error}` }, error);
     }
+    try { migrateLegacyLogs(this.stateDir); } catch (error) {
+      this.log.error("logs.migrate_failed", { msg: `collie log migrate failed: ${error instanceof Error ? error.message : error}` }, error);
+    }
     // What the Settings page says about a connection and a repository is the checks: the tick keeps
     // them current (one round per five minutes) and rewrites the snapshot the page reads when one
     // ran. In the background: a provider that answers slowly must not hold the tick.
@@ -2597,6 +2600,9 @@ export class CollieService {
     });
     try { rotateLogs(this.stateDir, this.#logMaxBytes); } catch (error) {
       this.log.error("logs.rotate_failed", { msg: `collie log rotate failed: ${error instanceof Error ? error.message : error}` }, error);
+    }
+    try { pruneLogs(this.stateDir); } catch (error) {
+      this.log.error("logs.prune_failed", { msg: `collie log prune failed: ${error instanceof Error ? error.message : error}` }, error);
     }
     return { ...result, ...report, reaped, swept };
   }
@@ -3286,6 +3292,7 @@ if (import.meta.main) {
   // the service are exactly the startup failures that should leave a crash record.
   const log = createLogger(stateDir, { source: "service", surface: "service", pid: process.pid, os: process.platform });
   installCrashHandlers(log);
+  try { migrateLegacyLogs(stateDir); } catch (error) { log.error("logs.migrate_failed", { msg: `collie log migrate failed: ${error instanceof Error ? error.message : error}` }, error); }
   let service: CollieService;
   try {
     service = new CollieService({
@@ -3298,7 +3305,6 @@ if (import.meta.main) {
     });
   } catch (error) {
     log.crash("startup_failed", error, { level: "fatal", component: "service" });
-    process.stderr.write(`collie service failed to start: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);
   }
   await service.refreshSpaces(true).catch((error) => service.log.error("service.spaces_refresh_failed", { msg: `collie spaces refresh failed: ${error instanceof Error ? error.message : error}` }, error));
@@ -3314,7 +3320,6 @@ if (import.meta.main) {
   api.once("error", (error: Error) => {
     const message = `collie API could not listen on ${apiHost}:${apiPort}: ${error.message}`;
     service.log.error("service.api_listen_failed", { msg: message }, error);
-    process.stderr.write(`${message}\n`);
     process.exit(1);
   });
   await new Promise<void>((listening) => api.once("listening", () => listening()));
@@ -3376,5 +3381,4 @@ if (import.meta.main) {
   setInterval(watch, 3_000);
   setInterval(drain, 1000);
   service.log.info("service.ready", { msg: `collie service ready: ${incoming}` });
-  process.stderr.write(`collie service ready: ${incoming}\n`);
 }
