@@ -80,6 +80,14 @@ Collie 是克制、可靠的 Agent 工作台。关键词：清晰、密集、安
 - 对比度由 Herdr 主题保证；新增语义色前必须同时验证 dark / light。
 - 不用 tooltip 承载必要信息。
 
+## 8.1 文本选择与复制
+
+- 所有 Collie 拥有的可见文字默认可拖选；`lib/ui.js` 的 `copyable()` 默认 `selectable(true)`，页面不再按场景自己决定是否可选中。
+- 拖选后的标准动作是 `Cmd+C`：静默写入系统剪贴板，不弹 toast，不依赖右键菜单，也不提供右键复制。
+- 选区落在正文与控件文案上都保留可见高亮；点击/拖选结束后快捷键必须到达所属视图，不得把键盘焦点抢到 composer 或另一个 pane 而丢选区。
+- 点击控件仍触发原有点击语义；拖选文字不应触发整行点击。
+- 只读文本（Chat、Inbox/Detail/Receipts、Files/Artifacts、Settings 等）与按钮/标签/列表项遵循同一规则。
+
 ## 9. Do / Don't
 
 | 类型 | 规则 | 检查 |
