@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -87,6 +87,40 @@ describe("ported store", () => {
       const store = openStore(root, locate(root, folder));
       expect(store.prefix).toBe("FOLD2");
       store.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a folder reached through a symlink names the same list as its real path", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const alias = join(dir, "alias");
+      symlinkSync(folder, alias);
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
+      expect(slugOf(root, alias)).toBe(slugOf(root, folder));
+      expect(storePath(root, alias).slug).toBe(storePath(root, folder).slug);
+      expect(readList(root, storePath(root, alias).slug)?.tasks[0].title).toBe("First");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("opening a symlinked folder stores and reads it as its real path", () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      const alias = join(dir, "alias");
+      symlinkSync(folder, alias);
+      const loc = { ...locate(root, folder), folder: alias };
+      const first = openStore(root, loc);
+      first.data.tasks.push(task());
+      first.dirty = true;
+      first.close(true);
+      expect(first.loc.folder).toBe(folder);
+      expect(first.prefix).toBe("FOLD");
+      expect(listOf(root, folder).folder).toBe(folder);
+      const second = openStore(root, loc);
+      expect(second.slug).toBe(storePath(root, folder).slug);
+      expect(second.data.tasks).toHaveLength(1);
+      second.close(false);
+      root.db.run("UPDATE task_lists SET folder = ? WHERE slug = ?", alias, storePath(root, folder).slug);
+      expect(storePath(root, folder).slug).toBe(slugOf(root, folder));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

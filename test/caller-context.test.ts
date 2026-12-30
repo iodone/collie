@@ -2,7 +2,7 @@
 // directory of its own, so the CLI says where it is and the commands take "here" from there.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as commands from "../service/commands.ts";
@@ -28,16 +28,17 @@ function sandbox() {
   dirs.push(dir);
   const folder = join(dir, "folder");
   mkdirSync(folder, { recursive: true });
+  const realFolder = realpathSync(folder);
   const settings = join(dir, "settings.json");
   writeFileSync(settings, JSON.stringify({}));
   process.env.COLLIE_TASK_SETTINGS = settings;
   delete process.env.HC_TERMINAL_ID;
   const root = scratchRoot(dir);
   const run: RuntimeRunner = async (file, args) => {
-    if (file === "hc" && args[0] === "get") return JSON.stringify({ address: args[1], state: "live", cwd: folder, labels: { "herdr.space": "sp1" } });
+    if (file === "hc" && args[0] === "get") return JSON.stringify({ address: args[1], state: "live", cwd: realFolder, labels: { "herdr.space": "sp1" } });
     return "{}";
   };
-  return { dir, folder, root, ctx: { run, now: NOW, db: root.db, taskStore: { dir: root.dir } } };
+  return { dir, folder: realFolder, root, ctx: { run, now: NOW, db: root.db, taskStore: { dir: root.dir } } };
 }
 
 describe("the caller's context", () => {
