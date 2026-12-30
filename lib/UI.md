@@ -47,6 +47,7 @@ dark, the same as the task dots (`dot.js` uses them). `onStatus()` is text on on
 - `clickable(el, onClick, { radius })`: pointer + rounded 8 hover + click for a whole row (`el`
   needs an id).
 - `countBadge(need, ready, line)`: the red / green / split count badge (Tasks, tabs, spaces).
+- `copyable(value, opts)`: every visible string goes through this; `TextView` is selectable by default so all Collie text can be drag-selected and copied with Cmd+C. Copying is silent; there is no right-click copy.
 
 ## Rules
 
@@ -60,6 +61,7 @@ dark, the same as the task dots (`dot.js` uses them). `onStatus()` is text on on
 - Size controls to their words: never truncate a short label.
 - No tooltips: nothing pops up on hover. What people need shows as words; an
   icon-only control on the web keeps an `aria-label`.
+- Text selection is standard: drag to select, Cmd+C to copy, no toast, no right-click copy. Clicking a control still triggers its click; a drag over text is a selection, not a click.
 
 Canonical consumers include Inbox, Tabs, Chrome, Settings, Artifacts, Space and worktree dialogs.
 `design/verify.mjs` checks the stabilized tab and dialog rules.

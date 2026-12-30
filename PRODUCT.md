@@ -266,6 +266,13 @@ Task todo → running → ready
 - [ ] Enter / Esc 与鼠标路径一致；危险操作必须有确认与错误回显。
 - [ ] Close Space 与 Delete worktree 采用相同顶部左对齐与底部 Footer 结构。
 
+### 4.3.1 文本选择与复制
+
+- [ ] Collie 界面所有可见文字都可以拖选，选区高亮可见。
+- [ ] 拖选后 `Cmd+C` 静默复制到系统剪贴板；不依赖右键复制，也没有复制 toast。
+- [ ] 文字可选中不影响按钮、tab、列表行的点击语义。
+- [ ] Assistant chat、Item Detail/Receipts、Files/Artifacts、Settings 使用同一选择与复制行为。
+
 ### 4.4 稳定性
 
 - [ ] 协议、service、UI、安装与 Artifact CLI 测试通过。

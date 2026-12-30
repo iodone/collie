@@ -1092,29 +1092,21 @@ class Inbox extends View {
     return [originLabel(work), origin.title, at, occurrences].filter(Boolean).join(" · ");
   }
 
-  // A selectable view in this Inbox block: remember its settled selection for right-click copy.
+  // A selectable view in this Inbox block: remember its settled selection for Cmd+C.
   selectableText(id, text) {
     return TextView.markdown(id, receiptMarkdown(text)).raw_html(false).selectable(true)
-      .on_selection_change((selection) => {
-        this.noteSelection(selection);
-        if (typeof selection?.text === "string" && selection.text.trim()) this.copyFocus?.focus();
-      });
+      .on_selection_change((selection) => this.noteSelection(selection));
   }
 
   noteSelection(selection) {
     const text = typeof selection?.text === "string" ? selection.text : "";
-    if (!text.trim()) return;
-    this.selection = { text };
-    // A right press may clear the view's selection before the window sees the release.
-    this.lastSelection = { text };
+    this.selection = text.trim() ? { text } : null;
   }
 
   copySelection(cx) {
-    const text = this.selection?.text ?? this.lastSelection?.text ?? null;
+    const text = this.selection?.text ?? null;
     if (!text) return false;
     cx.write_to_clipboard(text);
-    toast({ title: "Copied", body: "Selected text", level: "info" });
-    cx.notify();
     return true;
   }
 
@@ -1258,12 +1250,11 @@ class Inbox extends View {
     else root = this.queue(t);
     return root
       .track_focus(this.copyFocus)
+      .on_mouse_down("left", () => { this.copyFocus?.focus(); })
       .on_key_down((e, cx) => {
         if (e.keystroke !== "cmd-c" && !(e.modifiers?.platform && e.key?.toLowerCase() === "c")) return;
         if (this.copySelection(cx)) cx.stop_propagation();
-      })
-      .on_mouse_down("left", () => { this.selection = null; this.lastSelection = null; })
-      .on_window_mouse_up("right", (e, cx) => { this.copySelection(cx); });
+      });
   }
 }
 

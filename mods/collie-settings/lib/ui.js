@@ -28,10 +28,10 @@ export const onStatus = () => status("onStatus");
 let textSeq = 0;
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 const hashText = (value) => { let h = 0; for (const ch of String(value ?? "")) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h.toString(36); };
-// `select: false` by default: a TextView starts a selection on mouse-down, so selectable words
-// put an edit cursor wherever a click also means something (a tab, a row, a button). Pass
-// `select: true` for words a person copies and a click does nothing else (errors, ids, paths).
-export function copyable(value, { size = TEXT.label, color = null, mono = false, select = false } = {}) {
+// Every word a mod draws is a selectable TextView by default: users expect to drag-select any
+// visible text and copy it with Cmd+C. Callers may still pass `select: false` for a control
+// whose text must not take selection (none currently do).
+export function copyable(value, { size = TEXT.label, color = null, mono = false, select = true } = {}) {
   if (typeof value !== "string") return value;
   let el = TextView.html(`ui-text-${hashText(value)}-${textSeq++}`, `<span>${escapeHtml(value)}</span>`)
     .selectable(select).cursor_default().text_size(size);

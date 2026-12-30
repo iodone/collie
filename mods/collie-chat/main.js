@@ -3155,10 +3155,7 @@ class Chat extends View {
   selectableMarkdown(id, markdown, rowId, pre = "") {
     const view = TextView.markdown(id, markdown).selectable(true);
     if (String(pre).startsWith("m-")) return view;
-    return view.on_selection_change((selection) => {
-      this.noteSelection(rowId, selection);
-      if (typeof selection?.text === "string" && selection.text.trim()) this.copyFocus?.focus();
-    });
+    return view.on_selection_change((selection) => this.noteSelection(rowId, selection));
   }
 
   // A secondary press on a row: its words to the clipboard, or the text selected in it. This
@@ -3853,14 +3850,13 @@ class Chat extends View {
     // The box also comes back after a notice (opening, restarting): it gets the keyboard then too.
     const showsBox = Boolean(this.addr) && this.phase === "ready";
     // Focus moves only outside render: from a timer callback right after it.
-    if (paneFocused && showsBox && (!this.wasFocused || !this.hadBox) && !this.copyFocus?.is_focused()) { cx.timer.after(0, () => this.box.focus()); cx.timer.after(600, () => this.box.focus()); }
+    if (paneFocused && showsBox && (!this.wasFocused || !this.hadBox)) { cx.timer.after(0, () => this.box.focus()); cx.timer.after(600, () => this.box.focus()); }
     // The pane focused again (a command, a click on its header) can leave the box without the
     // keyboard: give it back, unless the person just pressed something inside the chat.
     // Not while the keyboard is somewhere else in the window that isn't a pane (#633): a thread's chat or the
     // Inbox's list and its search (shared "keyboard.holder", keyHolder()); Herdr still counts this pane as focused then.
     else if (paneFocused && showsBox && this.focused === false && Date.now() - (this.press?.at ?? 0) > 1500
       && !keysElsewhere(shared(KEY_HOLDER), this.areaKey())
-      && !this.copyFocus?.is_focused()
       && Date.now() - (this.refocusAt ?? 0) > 1000) {
       this.refocusAt = Date.now();
       cx.timer.after(0, () => this.box.focus());
@@ -3947,15 +3943,7 @@ class Chat extends View {
         if (off != null && Math.abs(off - (this.scrollSeen ?? 0)) > 0.5) { this.scrollSeen = off; cx.notify(); }
       })
       // Where a press was, for the action buttons, row hit tests and drag vs click.
-      .on_mouse_down("left", (e) => { this.press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now(), dragged: false }; this.selection = null; this.lastSelection = null; this.rightHandled = false; holdKeys(this.areaKey()); this.pressWin = e.position; this.keepIcons = null; if (e.bounds) this.noteArea(e.bounds); })
-      .on_window_mouse_up("right", (e, cx) => {
-        const handled = this.rightHandled;
-        this.rightHandled = false;
-        if (handled) return;
-        const x = e.local_position?.x, y = e.local_position?.y;
-        if (x == null || y == null || x < 0 || y < 0 || x > this.width || y > (this.height ?? Infinity)) return;
-        this.copySettledSelection(cx);
-      })
+      .on_mouse_down("left", (e) => { this.copyFocus?.focus(); this.press = { x: e.local_position?.x, y: e.local_position?.y, at: Date.now(), dragged: false }; this.selection = null; this.lastSelection = null; this.rightHandled = false; holdKeys(this.areaKey()); this.pressWin = e.position; this.keepIcons = null; if (e.bounds) this.noteArea(e.bounds); })
       // Files dropped anywhere on the chat go with the next message.
       .on_drop((e, cx) => { this.addFiles(attach.paths(e.paths ?? [])); this.saveSoon(cx); this.box.focus(); cx.notify(); });
 
@@ -4076,7 +4064,6 @@ class Chat extends View {
                 .when(Boolean(flash), (el) => el.child(div().id(`flash-${x.id}`).absolute().inset_0().rounded(10).bg(t.accent + "26")
                   .opacity(this.flash.on ? 1 : 0).transition("opacity", { duration: 1100, easing: "ease-out" })))
                 .on_click((_e, cx) => { this.clickRow(x.id, rows, cx, sizes); cx.notify(); })
-                .on_mouse_down("right", (_e, cx) => { this.rightHandled = true; this.copyRow(x.id, rows, cx); cx.notify(); });
             })))
           .child(div().w_full().flex_none().h(Math.max(0, this.totalHeight - win.top - win.height))))
         .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
