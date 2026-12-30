@@ -1,7 +1,7 @@
 ---
 name: "feature"
 description: "交付新功能或行为变化：实现、自测、按需 review / verify 后交 ready。要改代码达成可观察的新行为时首选；纯调查用 investigation，纯评审用 review。"
-version: 4
+version: 5
 ---
 
 # Feature
@@ -69,6 +69,8 @@ reviewer 按自己的角色说明做三轴审查，交 findings 和 unproven。
 
 review 和 verify 可以并行，但必须钉同一个 commit。  
 任何一边产生新 commit，旧的 review 和 verify 结论都作废。
+
+例外：只是 rebase / merge 到新 base、分支改动没变（`git range-diff <旧 base>..<旧 head> <新 base>..<新 head>` 等价）时，不算新的内容改动——旧的 review 和 verify 结论继续有效，重跑相关检查后可以直接交付，不再重起 reviewer / verifier。只有内容（patch）变了才重新 review / verify。
 
 ## 7. Verify
 
