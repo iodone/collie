@@ -213,7 +213,9 @@ export function guard(fn, context = {}, options = {}) {
     if (isChecking()) return fn.apply(this, args);
     if (ctx.mod !== "unknown") guardState.fallback = ctx;
     const wrappedArgs = args.map((arg) => (looksLikeCx(arg) ? guardCx(arg, ctx) : arg));
-    const settleFields = () => { guardOwnFields(this, ctx); };
+    // Internal helpers run many times per render (e.g. every row key); scanning all own fields
+    // after each one exceeded Herdr's render budget. Host entry points (report: true) still settle.
+    const settleFields = report ? () => { guardOwnFields(this, ctx); } : () => {};
     try {
       const result = withElementGuard(ctx, () => fn.apply(this, wrappedArgs));
       settleFields();
