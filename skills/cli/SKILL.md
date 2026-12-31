@@ -11,7 +11,7 @@ The rest of this file is the contract, in sections: read the ones you need in fu
 
 Every command is two words: `collie <group> <operation> [--args…]`. The group is the thing you deal
 with, the operation is what you do with it, and nothing follows the operation but its flags. The
-work surface is eleven groups:
+work surface is twelve groups:
 
 | group | operations | who reaches for it |
 |---|---|---|
@@ -26,6 +26,7 @@ work surface is eleven groups:
 | `feedback` | send | anyone, about Collie itself |
 | `secret` | ask run list set rm | anyone; a value is used by name, never seen |
 | `role` | list reload | the registry playbooks and roles come from |
+| `log` | read flags / write | anyone observing Collie's runtime; read logs for debugging and verification |
 
 Answers are JSON, and `--json` is accepted everywhere without changing them. Name things by ref and
 id — Task ref, Space id, artifact id — and pass a folder only when the command cannot infer it: you
@@ -149,6 +150,44 @@ collie receipt list [--task <task_ref>]
 `collie inbox list` is what is waiting now: the Tasks, the Decisions that still mean something, the
 Questions, the Receipts. `collie receipt list` is the deliveries themselves, each with the proof it
 carries. Read both instead of guessing from chat.
+
+## Observe Collie's logs
+
+`collie log` reads this machine's unified log sink (service, runner, mods, crashes; UTC+8 day files,
+including records spooled in `incoming/` while the service was down). It is allowed without a
+permission card — use it instead of opening Collie's state directory.
+
+```sh
+collie log --since 15m --pretty
+collie log --since 15m --component mod:collie-chat --level error,warn --limit 50 --pretty
+collie log --since 2h --mod collie-chat --task COLL-42 --json
+collie log --since 24h --crashes --limit 10 --json
+collie log --since 1h --grep "timeout" --pretty
+```
+
+- `--since <window|time>` limits the time; without it all retained logs are read.
+- Filters combine: `--level error,warn`, `--source`, `--component`, `--mod`, `--event`, `--task`,
+  `--space`, `--machine`, `--turn`, `--decision`, `--receipt`, `--grep` (case-insensitive substring
+  over the whole record).
+- `--limit N` keeps the newest N records (or the top N groups with `--crashes`). Use it so you never
+  stream a whole log into context.
+- `--crashes` groups errors/crashes by fingerprint and includes their `stack`; `--pretty` prints the
+  stack's first lines. `--json` is for structured checks, `--pretty` for a quick read.
+- `collie log write` is for Collie's own code, mods and scripts — not your regular reading path.
+- Logs are local to the machine the command runs on in this first version; never paste whole logs,
+  secrets or private paths into chat, an issue, or a commit.
+
+Two working states:
+
+- **Production (Collie running for a project):** use logs to notice real problems — a repeated crash
+  fingerprint, a mod guard error, a failed tick, a Task stuck on a recurring failure. When it is a
+  concrete issue, you may file an issue to the project's tracker (time window, event / component /
+  fingerprint, msg / stack, affected task / space / machine, expected vs actual). Do not fix it
+  unless a Task asks; do not restart or stop the service just to hide the symptom. A defect in
+  Collie itself can also be reported with `collie feedback send`.
+- **Development (working on Collie itself):** before changing runtime code, read the current error
+  window; after install / restart, run the same query and compare fingerprints to confirm the
+  failure is gone and no new error/crash appeared.
 
 ## Work on a Task
 

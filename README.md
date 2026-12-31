@@ -117,6 +117,13 @@ The Inbox is a read-time projection. It does not write back or show internal inv
 - The judge only reads policy / budget / guard and cannot change them. You decide `ask_first`, budgets, and other guardrails in Settings or config files.
 - Running out of budget or hitting a guard neither fakes success nor silently lets things through: anything that needs your call becomes a pending Decision.
 
+### Logs agents can read
+
+- Service, runner, mods and crashes write one daily log sink under `~/.local/state/collie/logs/YYYY-MM-DD/` (UTC+8); records spooled in `incoming/` are visible before merge.
+- Agents read it with `collie log` — `--since`, `--level`, `--component`, `--mod`, `--event`, `--task`, `--grep`, `--limit`, and `--crashes` (groups by fingerprint with stack) — without a permission card. In this first version logs are read from the local machine; `collie --on <machine> log ...` runs the same read on another machine's own sink.
+- **Production:** Assistant / Driver / Role agents can notice real failures in logs and file an issue to the project's tracker with the evidence (time window, event/component/fingerprint, msg/stack, affected task/space/machine) — without auto-fixing it.
+- **Development of Collie itself:** use the same queries before changing runtime code and after install/restart to compare fingerprints and confirm the failure is gone. See [`docs/ONCALL.md`](docs/ONCALL.md), [`docs/CLI.md`](docs/CLI.md) and [`skills/cli/SKILL.md`](skills/cli/SKILL.md).
+
 ### Secrets stay out of chats and logs
 
 - `collie secret set` stores values in a separate vault (directory `0700`, file `0600`); agents use them only by name.

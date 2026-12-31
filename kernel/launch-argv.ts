@@ -33,6 +33,7 @@ export function ownCommands(browserPath?: string | null): string[] {
   const out = ["alert", "feedback"].map((verb) => `collie ${verb}`);
   out.push(...[...PUBLIC_OWN, "show", "list"].map((verb) => `collie task ${verb}`));
   out.push(...SECRET.map((verb) => `collie secret ${verb}`));
+  out.push("collie log");
   if (browserPath && /^[\w@%+=:,./-]+$/.test(browserPath)) out.push(browserPath, "herdr-browser");
   return out;
 }

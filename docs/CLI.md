@@ -41,6 +41,7 @@ service 的命令路由（`/inbox`、`/deliver`、`/v1/collaboration`）由 CLI 
 | `collie alert send` / `collie feedback send` | 叫人（真不能等的）/ 报 Collie 自己的问题 |
 | `collie secret ask` / `run` / `list` / `set` / `rm` | 密钥；值只用名字、不看见 |
 | `collie role list` / `reload` | 读取 / 重新读取 Role 与 Playbook registry |
+| `collie log [--since …] [--crashes] [--json] [--pretty] …` | 读取本机统一日志（service / runner / mod / crash）；agent 排障和观察用 |
 
 ### 这台机器（运维）
 
@@ -269,6 +270,33 @@ collie inbox adopt \
 ```
 
 用于已经由 `collie task` 直接创建、但没有 Decision 的 orphan task。它追加一条不 spawn、引用同一 Task 的不可变 Decision，补充判断来源与业务上下文，不会重复派工。adopt 前 orphan Task 也保持在 Inbox 可见。
+
+### 3.7 `collie log`
+
+`collie log` 读取本机的统一日志目录（`~/.local/state/collie/logs/YYYY-MM-DD/`，UTC+8 按天；service offline 时 `logs/incoming/` 里尚未合并的记录也会读到）。Agent 通过它观察 Collie，不需要直接翻 state 目录。
+
+```sh
+collie log --since 15m --pretty
+collie log --since 15m --component mod:collie-chat --level error,warn --limit 50 --pretty
+collie log --since 2h --mod collie-chat --task COLL-42 --json
+collie log --since 24h --crashes --limit 10 --json
+```
+
+读取 flag：
+
+- `--since <window>`：窗口，如 `15m`、`2h`、`1d`，或可解析的时间点；不传则读全部保留日志。
+- `--crashes`：按 `fingerprint` 聚合崩溃/错误；JSON group 带 `stack`，`--pretty` 显示前几行 stack。
+- `--level error,warn`、`--source <source>`、`--component <component>`、`--mod <name>`、`--event <event>`、`--task <task_ref>`、`--space <space>`、`--machine <machine>`、`--turn <turn_id>`、`--decision <decision_ref>`、`--receipt <receipt_ref>`、`--grep <text>`：精确字段过滤 / 全记录子串匹配（不区分大小写），可组合。
+- `--limit <N>`：只保留最新的 N 条记录；与 `--crashes` 同用时保留计数最高的 N 组。
+- `--json`（默认每行一条 JSON）/ `--pretty`：机器读取或人读。
+- `collie log write --json '<record>'` / `--jsonl <file>`：供 mod / 脚本 / 代码写入统一日志，不是 agent 的日常读取入口。
+
+两种工作状态：
+
+- **生产态（Collie 跑在项目上）**：Assistant、Driver、Role agent 发现运行时异常或反复出现的失败时，用 `collie log` 查证（组件、时间窗、fingerprint、stack），确认是明确问题后可以提 issue 到项目（附时间窗、event/component/fingerprint、msg/stack、受影响 task/space/machine、预期与实际），**不自动修复**，也不为掩盖问题擅自重启/停服务。属于 Collie 自身缺陷时可同时 `collie feedback send`。
+- **开发态（开发 Collie 自身）**：改运行时代码前先用 `--since` / `--component` / `--crashes` 看当前错误；安装/重启后用同一查询确认不再出现新 error/crash，结合 fingerprint 对比。不要整段倾倒日志或把日志提交进仓库。
+
+第一版只保证本机日志；跨机器使用 `collie --on <machine> log ...` 读那台机器自己的本地日志。
 
 ## 4. Task 命令
 

@@ -552,7 +552,7 @@
           "/bin/sh",
           "claude",
           "--settings",
-          "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\"]}}",
+          "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\", \"Bash(collie log:*)\"]}}",
           "--resume",
           "sess-1"
         ],
@@ -646,7 +646,7 @@
           "/bin/sh",
           "claude",
           "--settings",
-          "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\"]}}",
+          "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\", \"Bash(collie log:*)\"]}}",
           "--resume",
           "sess-1"
         ],
@@ -723,7 +723,7 @@
       "/bin/sh",
       "claude",
       "--settings",
-      "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\"]}}",
+      "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\", \"Bash(collie log:*)\"]}}",
       "--resume",
       "sess-1"
     ],
@@ -833,7 +833,7 @@
       "/bin/sh",
       "claude",
       "--settings",
-      "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\"]}}",
+      "{\"permissions\": {\"allow\": [\"Bash(collie alert:*)\", \"Bash(collie feedback:*)\", \"Bash(collie task status:*)\", \"Bash(collie task ready:*)\", \"Bash(collie task show:*)\", \"Bash(collie task list:*)\", \"Bash(collie secret ask:*)\", \"Bash(collie secret run:*)\", \"Bash(collie secret list:*)\", \"Bash(collie log:*)\"]}}",
       "--resume",
       "sess-1"
     ],

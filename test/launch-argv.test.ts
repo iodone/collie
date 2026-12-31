@@ -15,7 +15,7 @@ const ENTRY = "/home/me/.local/bin/collie";
 const RULES = [
   "Bash(collie alert:*)", "Bash(collie feedback:*)", "Bash(collie task status:*)", "Bash(collie task ready:*)",
   "Bash(collie task show:*)", "Bash(collie task list:*)", "Bash(collie secret ask:*)", "Bash(collie secret run:*)",
-  "Bash(collie secret list:*)",
+  "Bash(collie secret list:*)", "Bash(collie log:*)",
 ];
 
 describe("launch argv", () => {

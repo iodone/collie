@@ -66,6 +66,7 @@ version: 5
 
 ## 取证预算
 
+- 需要查看 Collie 运行日志时用 `collie log --since 15m --component mod:<name> --limit 50 --pretty`（本机；不要直接读 state 目录）
 - 只读 diff + 定向取证
 - 不写测试、不改测试、不跑全量套件
 - 不起服务做端到端复现

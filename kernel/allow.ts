@@ -25,7 +25,7 @@ export function ownCommand(text: unknown, browserPath: string | null): boolean {
     at = WORD.lastIndex;
   }
   if (words.length >= 3 && words[0] === "collie" && words[1] === "task" && PUBLIC_OWN.includes(words[2])) return true;
-  if (words.length >= 2 && words[0] === "collie" && ["alert", "feedback"].includes(words[1])) return true;
+  if (words.length >= 2 && words[0] === "collie" && ["alert", "feedback", "log"].includes(words[1])) return true;
   if (browserPath && words.length >= 2 && [browserPath, "herdr-browser"].includes(words[0])) return true;
   return words.length >= 3 && words[0] === "collie" && words[1] === "secret" && SECRET.includes(words[2]);
 }

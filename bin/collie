@@ -839,7 +839,7 @@ function writeLogIncoming(state: string, records: Record<string, any>[]): string
   return files;
 }
 
-function readLogRecords(dir: string, since: number | undefined): Record<string, any>[] {
+function readLogRecords(dir: string, since: number | undefined, keep?: (record: Record<string, any>) => boolean): Record<string, any>[] {
   const rows: { record: Record<string, any>; index: number }[] = [];
   let index = 0;
   const take = (record: any) => {
@@ -848,6 +848,7 @@ function readLogRecords(dir: string, since: number | undefined): Record<string, 
       const at = Date.parse(record.ts);
       if (!Number.isFinite(at) || at < since) return;
     }
+    if (keep && !keep(record)) return;
     rows.push({ record, index: index++ });
   };
   const takeLines = (textValue: string) => {
@@ -933,7 +934,7 @@ function crashGroups(records: Record<string, any>[]): Record<string, any>[] {
       groups.set(fingerprint, {
         fingerprint, count: 1, first_seen: at, last_seen: at,
         error_class: record.error_class ?? null, component: record.component ?? record.source ?? null,
-        event: record.event ?? null, msg: record.msg ?? null,
+        event: record.event ?? null, msg: record.msg ?? null, stack: record.stack ?? null,
       });
       continue;
     }
@@ -945,6 +946,7 @@ function crashGroups(records: Record<string, any>[]): Record<string, any>[] {
       group.component = record.component ?? group.component;
       group.event = record.event ?? group.event;
       group.msg = record.msg ?? group.msg;
+      if (record.stack) group.stack = record.stack;
     }
   }
   return [...groups.values()].sort((a, b) => b.count - a.count
@@ -1392,12 +1394,14 @@ function prettyLogRecord(record: Record<string, any>): string {
 }
 
 function prettyCrashGroup(group: Record<string, any>): string {
-  return noAnsi([
+  const head = noAnsi([
     group.last_seen ?? "-", `x${group.count}`,
     `first_seen=${group.first_seen ?? "-"}`, `last_seen=${group.last_seen ?? "-"}`,
     group.error_class ?? "-", group.component ?? "-", `fp=${group.fingerprint}`,
     String(group.msg ?? "").replace(/\s+/g, " "),
   ].join(" "));
+  const stack = group.stack ? String(group.stack).split("\n").slice(0, 8).map((line) => `  ${line}`).join("\n") : "";
+  return stack ? `${head}\n${stack}` : head;
 }
 
 async function logCommand(root: string, state: string | undefined, args: string[]): Promise<number> {
@@ -1462,11 +1466,42 @@ async function logCommand(root: string, state: string | undefined, args: string[
     printJson({ written: prepared.length, destination, ...(files ? { files } : {}) });
     return 0;
   }
-  const { flags } = parseArgs(args, { value: ["--root", "--state-dir", "--since"], boolean: ["--json", "--crashes", "--pretty"] });
+  const { flags } = parseArgs(args, {
+    value: ["--root", "--state-dir", "--since", "--source", "--component", "--mod", "--event", "--level",
+      "--task", "--space", "--machine", "--turn", "--decision", "--receipt", "--grep", "--limit"],
+    boolean: ["--json", "--crashes", "--pretty"],
+  });
   const cutoff = logWindow(text(flags, "since"));
   const stateDirPath = stateDir(rootOf(flags), text(flags, "state-dir") ?? state);
-  const records = readLogRecords(join(stateDirPath, "logs"), cutoff);
-  const output = flags.crashes ? crashGroups(records) : records;
+  const levels = text(flags, "level") === undefined ? null
+    : String(text(flags, "level")).split(",").map((value) => value.trim().toLowerCase()).filter(Boolean);
+  if (levels && (levels.length === 0 || levels.some((level) => !LOG_LEVELS.includes(level)))) {
+    throw new UsageError(`--level takes comma-separated levels: ${LOG_LEVELS.join(", ")}`);
+  }
+  const limitRaw = text(flags, "limit");
+  const limit = limitRaw === undefined ? null : Number(limitRaw);
+  if (limitRaw !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
+    throw new UsageError(`--limit takes a positive number, not '${limitRaw}'`);
+  }
+  const modRaw = text(flags, "mod");
+  const mod = modRaw === undefined ? null : String(modRaw).startsWith("mod:") ? String(modRaw) : `mod:${modRaw}`;
+  const grep = text(flags, "grep") === undefined ? null : String(text(flags, "grep")).toLowerCase();
+  const exact = [
+    ["source", "source"], ["component", "component"], ["event", "event"],
+    ["task_ref", "task"], ["space", "space"], ["machine", "machine"], ["turn_id", "turn"],
+    ["decision_ref", "decision"], ["receipt_ref", "receipt"],
+  ].map(([field, flag]) => [field, text(flags, flag)]).filter(([, value]) => value !== undefined) as [string, string][];
+  const keep = (record: Record<string, any>) => {
+    if (levels && !levels.includes(String(record.level ?? "").toLowerCase())) return false;
+    for (const [field, value] of exact) if (String(record[field] ?? "") !== value) return false;
+    if (mod && record.component !== mod && record.source !== mod) return false;
+    if (grep && !JSON.stringify(record).toLowerCase().includes(grep)) return false;
+    return true;
+  };
+  const records = readLogRecords(join(stateDirPath, "logs"), cutoff, keep);
+  let output = flags.crashes ? crashGroups(records) : records;
+  // --limit keeps the newest records (or the top crash groups by count), still in order.
+  if (limit) output = flags.crashes ? output.slice(0, limit) : output.slice(-limit);
   for (const item of output) {
     say(`${flags.pretty ? (flags.crashes ? prettyCrashGroup(item) : prettyLogRecord(item)) : JSON.stringify(item)}\n`);
   }
@@ -1549,6 +1584,9 @@ Collie's surface — the assistant's and the person's commands; skills/cli/SKILL
   alert        send
   feedback     send
   log          [--since <window>] [--crashes] [--json] [--pretty]
+               [--source S] [--component C] [--mod M] [--event E] [--level L[,L]]
+               [--task T] [--space S] [--machine M] [--turn T] [--decision D] [--receipt R]
+               [--grep TEXT] [--limit N]
                write --json '<record>' | --jsonl <file>
   secret       ask run list set rm
   role         list reload

@@ -769,6 +769,53 @@ describe("collie log", () => {
     }
   });
 
+  test("filters, limits and crash stacks make collie log usable by agents", async () => {
+    const base = scratch();
+    const stateDir = join(base, ".local", "state", "collie");
+    mkdirSync(join(stateDir, "logs"), { recursive: true });
+    const now = Date.now();
+    const row = (minutesAgo: number, fields: Record<string, any>) => JSON.stringify({
+      ts: new Date(now - minutesAgo * 60_000).toISOString(), version: "1.2.3", pid: 1, os: "darwin", surface: "service", ...fields,
+    });
+    writeFileSync(join(stateDir, "logs", "service.jsonl"), [
+      row(5, { level: "info", source: "service", component: "service", event: "service.ready", msg: "ready", space: "s1" }),
+      row(4, { level: "warn", source: "mod:collie-chat", component: "mod:collie-chat", event: "chat.warn", msg: "slow render", task_ref: "COLL-42", space: "s1" }),
+      row(3, { level: "error", source: "mod:collie-chat", component: "mod:collie-chat", event: "chat.failed", msg: "render failed", task_ref: "COLL-42", space: "s1", fingerprint: "fp1", error_class: "Error", stack: "Error: render failed\n    at run (a.js:1:1)" }),
+      row(2, { level: "error", source: "crash", component: "mod:collie-chat", event: "draw", msg: "boom", task_ref: "COLL-42", space: "s1", fingerprint: "fp1", error_class: "TypeError", stack: "TypeError: boom\n    at draw (main.js:2:2)" }),
+      row(1, { level: "error", source: "crash", component: "mod:collie-chat", event: "draw", msg: "boom again", task_ref: "COLL-42", space: "s1", fingerprint: "fp1", error_class: "TypeError", stack: "TypeError: boom2\n    at draw2 (main.js:3:3)" }),
+    ].join("\n") + "\n");
+    const env = { HOME: base };
+
+    const mod = await cli(["log", "--since", "15m", "--mod", "collie-chat", "--json"], env);
+    expect(mod.code).toBe(0);
+    expect(lines(mod.out).map((item) => item.event)).toEqual(["chat.warn", "chat.failed", "draw", "draw"]);
+
+    const limited = await cli(["log", "--since", "15m", "--component", "mod:collie-chat", "--level", "warn,error", "--limit", "2", "--json"], env);
+    expect(limited.code).toBe(0);
+    expect(lines(limited.out).map((item) => item.event)).toEqual(["draw", "draw"]);
+
+    const task = await cli(["log", "--since", "15m", "--task", "COLL-42", "--grep", "RENDER FAILED", "--json"], env);
+    expect(task.code).toBe(0);
+    expect(lines(task.out).map((item) => item.event)).toEqual(["chat.failed"]);
+
+    const exact = await cli(["log", "--since", "15m", "--source", "service", "--event", "service.ready", "--space", "s1", "--json"], env);
+    expect(exact.code).toBe(0);
+    expect(lines(exact.out).map((item) => item.event)).toEqual(["service.ready"]);
+
+    const crashes = await cli(["log", "--since", "15m", "--crashes", "--limit", "1", "--json"], env);
+    expect(crashes.code).toBe(0);
+    const groups = lines(crashes.out);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ count: 3, error_class: "TypeError" });
+    expect(groups[0].stack).toContain("draw2");
+    const pretty = await cli(["log", "--since", "15m", "--crashes", "--pretty"], env);
+    expect(pretty.out).toContain("draw2");
+
+    const bad = await cli(["log", "--limit", "0"], env);
+    expect(bad.code).not.toBe(0);
+    expect(bad.err).toContain("--limit takes a positive number");
+  });
+
   test("collie log --crashes orders offset timestamps by instant", async () => {
     const base = scratch();
     const stateDir = join(base, ".local", "state", "collie");

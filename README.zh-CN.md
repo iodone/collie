@@ -117,6 +117,13 @@ Inbox 是读时投影，不写回，也不展示内部调用记录。每个条�
 - 判断面只读 policy / budget / guard，不能自改；你在 Settings 或配置文件里决定 `ask_first`、预算等护栏。
 - 预算耗尽或 guard 命中时不会伪造成功，也不会静默放行：该问你的会变成待确认的 Decision。
 
+### Agent 可读的日志
+
+- service、runner、mod 和 crash 统一写入 `~/.local/state/collie/logs/YYYY-MM-DD/`（UTC+8 按天）；service 离线时 `incoming/` 里的记录也能读到。
+- Agent 用 `collie log` 读取：`--since`、`--level`、`--component`、`--mod`、`--event`、`--task`、`--grep`、`--limit`，以及按 fingerprint 聚合且带 stack 的 `--crashes`；不需要权限确认。第一版只保证本机日志；`collie --on <machine> log ...` 会在那台机器上执行同样的本地读取。
+- **生产态：** Assistant / Driver / Role agent 可以从日志发现明确问题，并向项目提 issue（带时间窗、event/component/fingerprint、msg/stack、受影响 task/space/machine 等证据），不自动修复。
+- **开发 Collie 自身时：** 改运行时代码前和安装/重启后都用同一查询，对比 fingerprint 确认问题消失且没有新错误。详见 [`docs/ONCALL.md`](docs/ONCALL.md)、[`docs/CLI.md`](docs/CLI.md) 和 [`skills/cli/SKILL.md`](skills/cli/SKILL.md)。
+
 ### 密钥不进入对话和日志
 
 - `collie secret set` 把值存进独立 vault（目录 `0700`、文件 `0600`），agent 只按名字使用。
