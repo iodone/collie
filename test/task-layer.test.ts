@@ -1436,6 +1436,65 @@ describe("the tick's own pass", () => {
       const waiting = await tickRunnable(tick(root, folder).options);
       expect(waiting.ok).toBe(true);
       if (waiting.ok) expect(waiting.report.started).toEqual([]);
+      const queued = listOf(root, folder).tasks[0];
+      expect([queued.state, queued.queued_at]).toEqual(["todo", NOW - 5000]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a todo that depends on an accepted task starts on the next pass, with no start command", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task({ id: 1, state: "ready", started_at: 1, ready_at: 2 }),
+        task({ id: 2, depends_on: ["FOLD-1"] }),
+      ] });
+      const { calls, options } = tick(root, folder);
+      await completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", now: NOW, run: options.run });
+      const result = await tickRunnable(options);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.report.started).toEqual([{ folder, id: 2, ref: "FOLD-2", terminal: "t1" }]);
+      const stored2 = listOf(root, folder).tasks[1];
+      expect([stored2.state, stored2.agents.length, stored2.queued_at]).toEqual(["running", 1, undefined]);
+      expect(calls.some((call) => call[0] === "run")).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a task with several dependencies starts only once every one of them is done", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 4, tasks: [
+        task({ id: 1, state: "ready", started_at: 1, ready_at: 2 }),
+        task({ id: 2, state: "ready", started_at: 1, ready_at: 2 }),
+        task({ id: 3, depends_on: ["FOLD-1", "FOLD-2"] }),
+      ] });
+      const { options } = tick(root, folder);
+      await completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", now: NOW, run: options.run });
+      const first = await tickRunnable(options);
+      expect(first.ok).toBe(true);
+      if (first.ok) expect(first.report.started).toEqual([]);
+      expect(listOf(root, folder).tasks[2].state).toBe("todo");
+
+      await completeTask({ root, folder, ref: "2", kind: "done", doneBy: "human", now: NOW, run: options.run });
+      const second = await tickRunnable(options);
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(second.report.started).toEqual([{ folder, id: 3, ref: "FOLD-3", terminal: "t1" }]);
+      const stored3 = listOf(root, folder).tasks[2];
+      expect([stored3.state, stored3.agents.length]).toEqual(["running", 1]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a plain todo with no dependencies is left alone by the pass", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 2, tasks: [task()] });
+      const { calls, options } = tick(root, folder);
+      const result = await tickRunnable(options);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.report.started).toEqual([]);
+      expect(listOf(root, folder).tasks[0].state).toBe("todo");
+      expect(calls.some((call) => call[0] === "run")).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
