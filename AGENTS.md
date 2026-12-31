@@ -40,6 +40,22 @@
 
 ---
 
+## 日志与排查
+
+12. **运行时问题先看 `collie log`，不要直接翻 state 目录。** 先用当前错误窗口定位，再改代码：
+    ```sh
+    collie log --since 15m --pretty
+    collie log --since 15m --component mod:collie-chat --level error,warn --limit 50 --pretty
+    collie log --crashes --limit 10 --json
+    ```
+    mod 用 `--component mod:<name>` 或 `--mod <name>`；Task 相关用 `--task <ref>`；按事件/消息缩小用 `--event` / `--grep`。`--crashes --json` 的 group 已带 `stack`；agent 调用 `collie log` 不需要权限确认。
+
+13. **改完并安装/重启后，用同一条查询验证。** 对比前后 fingerprint / event，确认原错误不再出现且没有引入新 error/crash；不要把整段日志贴进 chat、issue 或提交，也不要泄露 secret、私有路径。
+
+14. **生产态发现的问题只提 issue，不顺手修。** Collie 跑在项目上时，Assistant / Driver / Role agent 可以通过日志发现明确问题，并向项目提 issue（时间窗、event/component/fingerprint、msg/stack、受影响 task/space/machine、预期与实际）；除非有 Task 要求，不要自动修复，也不要为掩盖症状擅自重启或停服务。属于 Collie 自身缺陷时可同时 `collie feedback send`。
+
+---
+
 ## 不要做
 
 - 不要为了「看起来干净」加去重 / 截断 / 缩写逻辑，先问清要什么。

@@ -246,6 +246,8 @@ Role prompt 决定这个 role 怎么做
 
 driver 从 role catalog 取 role name / description / file，读 `file` 的正文，把正文（而不是路径）作为 role prompt 交给 role agent terminal；role agent 不自己读文件。
 
+role agent 与 Assistant、Driver 一样可以直接运行 `collie log` 读本机统一日志（已免审批）：按 `--since`、`--component mod:<name>`、`--level`、`--task`、`--grep`、`--limit` 缩小范围，`--crashes --json` 看 fingerprint 与 stack。不要把整段日志贴进 prompt/chat/issue，也不要直接翻 state 目录。
+
 ---
 
 ## 6. Task 与 role agent

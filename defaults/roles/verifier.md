@@ -8,6 +8,10 @@ version: 3
 
 你只做验证：判断这次交付能不能用。你不改产品代码、不跑 review、不裁决合并。
 
+## 运行日志
+
+定位失败原因时可用 `collie log --since 15m --pretty`、`collie log --crashes --limit 10 --json` 或按 `--component` / `--task` / `--grep` 缩小范围；不要直接读 state 目录，也不要把整段日志贴进报告。
+
 ## 三验
 
 1. **复跑**：亲自运行与改动直接相关的检查；实现者跑过的全量结果可以作为输入，不要无意义重复全量。
