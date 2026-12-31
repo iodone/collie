@@ -1522,6 +1522,34 @@ describe("the tick's own pass", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("explicitly queued tasks keep their FIFO order ahead of auto-started dependents", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 5, tasks: [
+        task({ id: 1, state: "ready", started_at: 1, ready_at: 2 }),
+        task({ id: 2, queued_at: NOW - 5000, queue: { argv: ["claude"], space: "alpha", parent: null } }),
+        task({ id: 3, queued_at: NOW - 1000, queue: { argv: ["claude"], space: "alpha", parent: null } }),
+        task({ id: 4, depends_on: ["FOLD-1"] }),
+      ] });
+      const { options } = tick(root, folder, { settings: { everywhere: { tasks: { max_running: 1 } } } });
+      await completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", now: NOW, run: options.run });
+      const first = await tickRunnable(options);
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(first.report.started.map((item: Json) => item.ref)).toEqual(["FOLD-2"]);
+
+      const second = await tickRunnable({ ...options, settings: { everywhere: { tasks: { max_running: 2 } } } });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(second.report.started.map((item: Json) => item.ref)).toEqual(["FOLD-3"]);
+
+      const third = await tickRunnable({ ...options, settings: { everywhere: { tasks: { max_running: 3 } } } });
+      expect(third.ok).toBe(true);
+      if (!third.ok) return;
+      expect(third.report.started.map((item: Json) => item.ref)).toEqual(["FOLD-4"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("a dependent todo waits for the machine's room and starts once it has it", async () => {
     const { root, folder, dir } = sandbox();
     try {
