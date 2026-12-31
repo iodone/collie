@@ -96,13 +96,13 @@ export async function tickRunnable(options: TickOptions): Promise<TickResult> {
         if (held) continue;
 
         const plan = task.queue ?? {};
-        // The plan's, the task's, then the caller's: with none of them there is no space to start
-        // in, and the pass says so the way a start does.
-        const space = plan.space || task.space || await defaultSpace(options.run);
-        const argv = Array.isArray(plan.argv) && plan.argv.length > 0
-          ? plan.argv.map(String)
-          : workerArgv({ settings: options.settings, folder: loc.folder, space, task });
         try {
+          // The plan's, the task's, then the caller's: with none of them there is no space to start
+          // in, and the pass says so the way a start does.
+          const space = plan.space || task.space || await defaultSpace(options.run);
+          const argv = Array.isArray(plan.argv) && plan.argv.length > 0
+            ? plan.argv.map(String)
+            : workerArgv({ settings: options.settings, folder: loc.folder, space, task });
           const agent = await beginTask({
             store, task, space, argv,
             now: options.now, run: options.run, settings: options.settings, machine: options.machine,
