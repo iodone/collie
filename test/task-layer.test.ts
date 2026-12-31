@@ -1574,6 +1574,25 @@ describe("the tick's own pass", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("a dependent with no space to start in says so on the task, and the pass goes on", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 4, tasks: [
+        task({ id: 1, state: "ready", started_at: 1, ready_at: 2 }),
+        task({ id: 2, space: null, depends_on: ["FOLD-1"] }),
+        task({ id: 3, depends_on: ["FOLD-1"] }),
+      ] });
+      const { options } = tick(root, folder);
+      await completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", now: NOW, run: options.run });
+      const result = await tickRunnable(options);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.report.started.map((item: Json) => item.ref)).toEqual(["FOLD-3"]);
+      const failed = listOf(root, folder).tasks[1];
+      expect([failed.state, failed.attention]).toEqual(["todo", "Couldn't start: Which space? Pass --space <space id>."]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("a task queued by an explicit start keeps its reason and waits through the pass", async () => {
     const { root, folder, dir } = sandbox();
     try {
