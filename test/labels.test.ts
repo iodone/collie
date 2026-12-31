@@ -74,4 +74,21 @@ describe("herdr label schema", () => {
     ]);
   });
 
+  test("a mod or shared source that reads LABELS imports it", () => {
+    // A file can reference LABELS in code that only runs on one path (e.g. restarting a
+    // task's agent), so a missing import survives every test that never takes that path.
+    const missing: string[] = [];
+    for (const dir of MOD_SOURCES) {
+      for (const path of sourcesUnder(join(REPO, dir))) {
+        const name = path.replace(REPO, "");
+        if (name.endsWith("labels.js") || name.includes("/tests/") || name.endsWith(".test.js") || name.includes("/.last/")) continue;
+        const source = readFileSync(path, "utf8");
+        if (!/\bLABELS\b/.test(source)) continue;
+        if (/(?:^|\n)\s*(?:import\s*\{[^}]*\bLABELS\b[^}]*\}\s*from|(?:export\s+)?const\s+LABELS\s*=)/.test(source)) continue;
+        missing.push(name);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
 });

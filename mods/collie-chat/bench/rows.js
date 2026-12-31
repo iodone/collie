@@ -9,6 +9,8 @@ mock.module("herdr", () => ({
   notify: noop, appHome: () => "/app", readTextFile: async () => null, writeTextFile: async () => {},
   nextCommand: async () => null, openOverlay: noop, knownAgents: () => [], machines: () => [],
   agents: () => [], panes: () => [], terminals: () => [], spaces: () => [],
+  // The Inbox shell main.js also loads asks for these.
+  closeOverlay: noop, layout: () => ({}), checking: () => false,
 }));
 mock.module("gpui-kit", () => ({ View: class {}, div: element, svg: noop, image: noop }));
 mock.module("gpui-base", () => ({
@@ -63,7 +65,7 @@ const average = (values) => values.reduce((sum, value) => sum + value, 0) / valu
 const rows = chat.rows();
 const keys = chat.rowsCache?.keys ?? rows.map((row) => chat.key(row));
 if (chat.prepareSizes) {
-  for (let index = 0; index < 40; index++) chat.setHeight(keys[index], 60 + index % 20, chat.rowsCache.contents[index]);
+  for (let index = 0; index < 40; index++) chat.setHeight(keys[index], 60 + index % 20, chat.rowContent(rows[index]));
 }
 const heightReadsBefore = chat.heightReads ?? 0;
 const heightHitsBefore = chat.heightHits ?? 0;
@@ -83,14 +85,20 @@ for (let round = 0; round < rounds; round++) {
   frame.push(performance.now() - started);
 }
 const streaming = [];
+const streamingRows = [];
+const streamingSizes = [];
 for (let round = 0; round < rounds && chat.prepareSizes; round++) {
   const last = chat.conv.items.at(-1);
   const started = performance.now();
   last.text += " token";
   chat.conv.version++;
   const next = chat.rows();
+  const afterRows = performance.now();
   chat.prepareSizes(next, chat.rowsCache.keys);
-  streaming.push(performance.now() - started);
+  const afterSizes = performance.now();
+  streaming.push(afterSizes - started);
+  streamingRows.push(afterRows - started);
+  streamingSizes.push(afterSizes - afterRows);
 }
 const reads = (chat.heightReads ?? 0) - heightReadsBefore;
 const hits = (chat.heightHits ?? 0) - heightHitsBefore;
@@ -100,4 +108,6 @@ process.stdout.write(`${JSON.stringify({ rows: rows.length, rounds,
   rowCacheHits: chat.rowCacheHits ?? 0, heightCacheEntries: chat.heights?.size ?? 0,
   heightCacheHitRate: reads ? Number((hits / reads).toFixed(3)) : null,
   streamingFrameMs: streaming.length ? Number(average(streaming).toFixed(3)) : null,
+  streamingRowsMs: streamingRows.length ? Number(average(streamingRows).toFixed(3)) : null,
+  streamingSizesMs: streamingSizes.length ? Number(average(streamingSizes).toFixed(3)) : null,
   totalHeight: chat.totalHeight ?? null }, null, 2)}\n`);

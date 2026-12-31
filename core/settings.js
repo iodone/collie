@@ -18,10 +18,11 @@ export function modelLabel(menus, sel) {
 export const AGENT_KEYS = ["claude", "codex", "omp", "pi"];
 export function choicesFrom(dflts, installed = { claude: true, codex: true, omp: true, pi: true }) {
   const menus = Object.fromEntries(AGENT_KEYS.filter((k) => installed[k]).map((k) => [k, menuFor(k, dflts[k])]));
+  // Auto unless the CLI itself asks for another mode; Ask is never the silent default.
   const permDefault = {
-    claude: dflts.claude?.mode ?? "manual",
+    claude: dflts.claude?.mode ?? "auto",
     codex: "auto",
-    omp: dflts.omp?.perm ?? (dflts.omp?.mode === "yolo" ? "full" : dflts.omp?.mode === "write" ? "auto" : "manual"),
+    omp: dflts.omp?.perm ?? (dflts.omp?.mode === "yolo" ? "full" : "auto"),
     pi: null,
   };
   const first = menus.claude ? "claude" : Object.keys(menus)[0] ?? "claude";

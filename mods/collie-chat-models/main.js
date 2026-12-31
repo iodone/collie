@@ -42,6 +42,10 @@ class ModelMenu extends View {
     const c = p.current ?? {};
     this.was = { agent: c.agent, model: c.model, effort: c.effort ?? null, fast: Boolean(c.fast), perm: c.perm ?? null };
     this.sel = { ...this.was };
+    // Ask is never the default: an agent started with an old Ask argv shows its Auto default
+    // instead, so Restart fixes it in one click.
+    const defaultPerm = p.permDefault?.[c.agent];
+    if (this.sel.perm === "manual" && defaultPerm && defaultPerm !== "manual") this.sel.perm = defaultPerm;
     // Typed as /model <name> in the chat: that model comes chosen, Restart ready.
     const pre = p.select && this.models().find((m) => m.agent === p.select.agent && m.id === p.select.model);
     if (pre) this.choose(pre);
@@ -116,9 +120,11 @@ class ModelMenu extends View {
     if (next.effort && !m.efforts.includes(next.effort)) next.effort = null;
     if (!m.fast) next.fast = false;
     if (m.agent !== was.agent) {
-      // Another agent: its own permission modes; full access stays full access.
+      // Another agent: its own permission modes; full access stays full access, and auto
+      // (an assistant's usual mode) stays auto instead of falling back to Ask.
       const full = was.perm === "bypassPermissions" || was.perm === "full";
-      const kept = full ? { claude: "bypassPermissions", codex: "full", omp: "full" }[m.agent] : null;
+      const kept = full ? { claude: "bypassPermissions", codex: "full", omp: "full" }[m.agent]
+        : was.perm === "auto" ? { claude: "auto", codex: "auto", omp: "auto" }[m.agent] : null;
       next.perm = kept ?? this.p.permDefault?.[m.agent] ?? null;
       next.fast = false;
     }

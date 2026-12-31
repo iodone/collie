@@ -175,6 +175,29 @@ function findModel(menus, name) {
 }
 // About how many lines words take at a width (px), for a row's height before it's measured.
 const wrapLines = (text, width) => String(text ?? "").split("\n").reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 7) / Math.max(120, width))), 0);
+// What key() reads from a row (besides the shared context: find query, opened, results, views).
+function sameKeyInput(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind || a.id !== b.id) return false;
+  if (a.closed !== b.closed || a.streaming !== b.streaming) return false;
+  if (a.from !== b.from || Boolean(a.failed) !== Boolean(b.failed) || Boolean(a.late) !== Boolean(b.late)
+    || Boolean(a.waiting) !== Boolean(b.waiting) || Boolean(a.images) !== Boolean(b.images)) return false;
+  if ((a.files?.length ?? 0) !== (b.files?.length ?? 0)) return false;
+  if ((a.paths?.length ?? 0) !== (b.paths?.length ?? 0)) return false;
+  if ((a.pills?.length ?? 0) !== (b.pills?.length ?? 0)) return false;
+  if (a.pills) for (let i = 0; i < a.pills.length; i++) {
+    const p = a.pills[i], q = b.pills[i];
+    if (!q || p.emoji !== q.emoji || Boolean(p.you) !== Boolean(q.you) || Boolean(p.agent) !== Boolean(q.agent)) return false;
+  }
+  if (Boolean(a.bar) !== Boolean(b.bar)) return false;
+  if (a.kind === "cardstrip" && (a.sig !== b.sig || Boolean(a.first) !== Boolean(b.first) || Boolean(a.last) !== Boolean(b.last))) return false;
+  if (a.clip !== b.clip || Boolean(a.open) !== Boolean(b.open)) return false;
+  if (a.kind === "day" && a.text !== b.text) return false;
+  if (Boolean(a.top0) !== Boolean(b.top0) || Boolean(a.bot0) !== Boolean(b.bot0)) return false;
+  if ((a.h ?? "") !== (b.h ?? "")) return false;
+  if ((a.steps?.length ?? 0) !== (b.steps?.length ?? 0)) return false;
+  return true;
+}
 // A folded reply's words that show: the lines (as wrapLines counts them at `width`) filling `h`
 // px, and a few more under the fade (the estimate can run short); a long paragraph is cut where
 // its last one ends. Only those are laid out: a folded reply drawn whole under its clip was far
@@ -2322,14 +2345,15 @@ class Chat extends View {
         // As tall as the menu can get (chat-models' sizes): border and padding, another machine's
         // offline line, agent tabs, search, the list (it scrolls past 8 rows), separator, Reasoning header
         // and levels, Fast, Permissions, the new conversation's two lines, Restart (two lines).
+        // Auto unless the CLI itself asks for another mode; Ask is never the silent default.
         const W = 340, H = 2 + 10 + 20 + 34 + 36 + 8 * 31 + 9 + 26 + 34 + 31 + 31 + 40 + 50;
         openOverlay({ mod: "collie-chat-models", kind: "popup", frame: "none", width: W, height: H,
           at: at ? { x: Math.max(8, at.x - W + 90), y: Math.max(8, at.y - H - 10) } : "pointer",
           props: { pane: this.pickKey(), offline, width: W, height: H, select: name ? findModel(menus, name) : null,
             current: { agent: c.agent, model: currentRow, effort: c.effort ?? null, fast: c.fast, perm: c.perm ?? null },
             menus, icons, permDefault: {
-              claude: dflts.claude?.mode ?? "manual", codex: "auto",
-              omp: dflts.omp?.perm ?? (dflts.omp?.mode === "yolo" ? "full" : dflts.omp?.mode === "write" ? "auto" : "manual"), pi: null,
+              claude: dflts.claude?.mode ?? "auto", codex: "auto",
+              omp: dflts.omp?.perm ?? (dflts.omp?.mode === "yolo" ? "full" : "auto"), pi: null,
             } } });
       } finally {
         this.picking = false;
@@ -2570,9 +2594,22 @@ class Chat extends View {
     }
     const rows = this.spaced(this.buildRows());
     this.rowCacheMisses = (this.rowCacheMisses ?? 0) + 1;
-    const keys = rows.map((row) => this.key(row));
-    const contents = rows.map((row) => this.rowContent(row));
-    this.rowsCache = { signature, rows, keys, contents };
+    const keyContext = `${findQuery}|${opened}|${JSON.stringify([...(this.results ?? new Map())])}|${Object.keys(this.views ?? {}).sort()}`;
+    const previousRows = this.currentRows, previousKeys = this.currentKeys;
+    // With Find on, a streaming row's key gains `|f:q` when its text starts matching; do not
+    // reuse keys then, since the item's text is mutated in place.
+    const sameContext = !findQuery && this.keyContext === keyContext;
+    const keys = new Array(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      keys[i] = sameContext && previousKeys?.[i] && sameKeyInput(previousRows?.[i], row)
+        ? previousKeys[i]
+        : this.key(row);
+    }
+    this.keyContext = keyContext;
+    // Contents are computed lazily: serializing every row's text on each streaming update is
+    // the bulk of a long chat's render and pushes it past Herdr's budget.
+    this.rowsCache = { signature, rows, keys, contents: new Array(rows.length) };
     return rows;
   }
 
@@ -2836,6 +2873,16 @@ class Chat extends View {
       x.pills, x.sig, x.clip, x.closed, x.failed, x.late, x.waiting, x.delivered, x.open]);
   }
 
+  // A cheap fingerprint of what rowContent() serializes. A streaming row's growing text
+  // changes its length here, so unchanged rows can skip serializing their whole text.
+  rowSig(x) {
+    const text = x.text ?? "", code = x.code ?? "";
+    let stepChars = 0;
+    if (x.steps) for (const step of x.steps) stepChars += (step.line?.length ?? 0) + (step.out?.length ?? 0);
+    const paths = x.paths ? x.paths.map((p) => p.length).join(",") : "";
+    return `${text.length}.${text.charCodeAt(0)}.${text.charCodeAt(text.length - 1)}|${code.length}|${x.steps?.length ?? 0}:${stepChars}|${paths}|${x.files?.length ?? 0}|${x.pills?.length ?? 0}|${x.sig ?? ""}|${x.clip ?? ""}|${x.closed ?? ""}|${x.failed ? 1 : 0}${x.late ? 1 : 0}${x.waiting ? 1 : 0}${x.delivered ?? ""}${x.open ? 1 : 0}|${x.who ? 1 : 0}`;
+  }
+
   measuredHeight(key, fallback) {
     this.heightReads++;
     const value = this.heights.get(key);
@@ -2884,7 +2931,7 @@ class Chat extends View {
     this.heights.clear(); this.measuredAt.clear(); this.measureContent.clear();
     this.measureQueue.clear();
     this.measureGen++;
-    if (this.currentRows) this.prepareSizes(this.currentRows, this.currentKeys);
+    if (this.currentRows) this.prepareSizes(this.currentRows, this.currentKeys, true);
   }
 
   updateSize(index, height) {
@@ -2894,23 +2941,77 @@ class Chat extends View {
     this.offsetPrefix = Math.min(this.offsetPrefix, index);
   }
 
-  prepareSizes(rows, keys) {
-    this.currentRows = rows;
-    this.currentKeys = keys;
-    this.currentIndexes = new Map(keys.map((key, index) => [key, index]));
-    this.sizes = new Array(rows.length);
-    this.rowOffsets = new Array(rows.length + 1);
+  prepareSizes(rows, keys, force = false) {
+    // Compute the whole table first: Herdr stops a render that runs past its budget, and an
+    // interrupt mid-loop used to leave currentRows and the new array's length on the view with
+    // holes in the entries. The next draw then skipped prepareSizes (the lengths matched) and
+    // died on `.h(sizes[index])` with undefined ("expected a number, got nil").
+    const indexes = new Map(keys.map((key, index) => [key, index]));
+    const sizes = new Array(rows.length);
+    const rowOffsets = new Array(rows.length + 1);
     // Offsets are cumulative from zero; leaving index 0 undefined turns every offset into NaN,
     // so rowAt() falls back to row 0 while the window is pinned to the bottom and nothing shows.
-    this.rowOffsets[0] = 0;
+    rowOffsets[0] = 0;
+    // Reuse unchanged rows' sizes: on a long chat, guessing every row's wrapped text height on
+    // each streaming update is what pushes a render past Herdr's budget. `force` (width change)
+    // recomputes all of them. The inputs are saved as numbers because a streaming item's text
+    // is mutated in place, so comparing the row objects would miss the change.
+    const previousKeys = force ? null : this.currentKeys;
+    const previousSizes = force ? null : this.sizes;
+    const previousText = force ? null : this.sizeText;
+    const previousCode = force ? null : this.sizeCode;
+    const previousSteps = force ? null : this.sizeSteps;
+    const previousWho = force ? null : this.sizeWho;
+    const previousPaths = force ? null : this.sizePaths;
+    const previousCardLines = force ? null : this.sizeCardLines;
+    const textLens = new Uint32Array(rows.length);
+    const codeLens = new Uint32Array(rows.length);
+    const stepsLens = new Uint32Array(rows.length);
+    const whoFlags = new Uint32Array(rows.length);
+    const pathsLens = new Uint32Array(rows.length);
+    const cardLines = new Uint32Array(rows.length);
     for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const textLen = row.text?.length ?? 0;
+      const codeLen = row.code?.length ?? 0;
+      const stepsLen = row.steps?.length ?? 0;
+      const who = row.who ? 1 : 0;
+      let pathsLen = 0;
+      if (row.paths) for (const path of row.paths) pathsLen += path.length;
+      const cardLine = row.s?.lines?.length ?? 0;
+      textLens[i] = textLen;
+      codeLens[i] = codeLen;
+      stepsLens[i] = stepsLen;
+      whoFlags[i] = who;
+      pathsLens[i] = pathsLen;
+      cardLines[i] = cardLine;
+      if (previousKeys && previousText && previousKeys[i] === keys[i]
+        && previousText[i] === textLen && previousCode[i] === codeLen && previousSteps[i] === stepsLen
+        && previousWho[i] === who && previousPaths[i] === pathsLen && previousCardLines[i] === cardLine) {
+        const height = previousSizes[i];
+        if (Number.isFinite(height) && height > 0) { sizes[i] = height; continue; }
+      }
       const measured = this.measuredHeight(keys[i], this.estimates?.get(keys[i]));
-      const guess = this.guess(rows[i]);
-      this.sizes[i] = Number.isFinite(measured ?? guess) && (measured ?? guess) > 0 ? Math.min(measured ?? guess, 40000) : 60;
+      const value = Number.isFinite(measured) && measured > 0 ? measured : this.guess(row);
+      sizes[i] = Number.isFinite(value) && value > 0 ? Math.min(value, 40000) : 60;
     }
-    this.totalHeight = this.sizes.reduce((total, height) => total + height, 0);
-    for (let i = 0; i < rows.length; i++) this.rowOffsets[i + 1] = this.rowOffsets[i] + this.sizes[i];
+    this.sizeText = textLens;
+    this.sizeCode = codeLens;
+    this.sizeSteps = stepsLens;
+    this.sizeWho = whoFlags;
+    this.sizePaths = pathsLens;
+    this.sizeCardLines = cardLines;
+    const totalHeight = sizes.reduce((total, height) => total + height, 0);
+    for (let i = 0; i < rows.length; i++) rowOffsets[i + 1] = rowOffsets[i] + sizes[i];
+    // Assign only after the table is complete, currentRows last: the draw's skip check reads
+    // currentRows and sizes.length, so a partial assignment must not look prepared.
+    this.currentKeys = keys;
+    this.currentIndexes = indexes;
+    this.sizes = sizes;
+    this.rowOffsets = rowOffsets;
+    this.totalHeight = totalHeight;
     this.offsetPrefix = rows.length;
+    this.currentRows = rows;
   }
 
   offsetAt(index) {
@@ -4128,7 +4229,7 @@ class Chat extends View {
         this.pressWin = e.position;
         this.keepIcons = null;
         if (e.bounds) this.noteArea(e.bounds);
-        cx.timer.after(400, () => {
+        cx.timer.after(400, (cx) => {
           if (this.press !== press || press.released || press.dragged) return;
           this.selectArmed = true;
           setSelectArmed(true);
@@ -4298,21 +4399,40 @@ class Chat extends View {
     const lo = Math.max(0, (this.range?.start ?? rows.length - 1) - visible);
     const hi = Math.min(rows.length, (this.range?.end ?? rows.length) + visible);
     const nearKeys = new Set(keys.slice(lo, hi));
+    const cached = this.rowsCache?.rows === rows ? this.rowsCache : null;
+    const contentAt = (i) => {
+      if (cached?.contents?.[i] !== undefined) return cached.contents[i];
+      const content = this.rowContent(rows[i]);
+      if (cached) cached.contents[i] = content;
+      return content;
+    };
     if (this.queuedFor !== rows) {
       this.queuedFor = rows;
-      const contents = this.rowsCache?.rows === rows ? this.rowsCache.contents : rows.map((row) => this.rowContent(row));
+      const sigs = new Array(rows.length);
       this.measureQueue.clear();
-      // Only a newly derived row needs its changed suffix queued immediately. Visible rows
+      // Only a newly derived suffix needs its changed content queued immediately. Visible rows
       // are considered below on every range change, including a scroll back to evicted rows.
-      const previous = this.previousRows ?? [];
+      // Comparing cheap row fingerprints avoids serializing every row on each streaming update.
+      const previousKeys = this.previousKeys ?? [];
+      const previousSigs = this.previousSigs ?? [];
       let common = 0;
-      while (common < previous.length && common < rows.length && contents[common] === this.previousContents?.[common]) common++;
-      for (let i = common; i < rows.length; i++) if (this.measureContent.get(keys[i]) !== contents[i]) this.measureQueue.add(i);
+      while (common < previousKeys.length && common < rows.length && keys[common] === previousKeys[common]) {
+        const sig = this.rowSig(rows[common]);
+        sigs[common] = sig;
+        if (sig !== previousSigs[common]) break;
+        common++;
+      }
+      for (let i = common; i < rows.length; i++) {
+        sigs[i] = this.rowSig(rows[i]);
+        const content = contentAt(i);
+        if (this.measureContent.get(keys[i]) !== content) this.measureQueue.add(i);
+      }
       this.previousRows = rows;
-      this.previousContents = contents;
+      this.previousKeys = keys;
+      this.previousSigs = sigs;
     }
     for (let i = lo; i < hi; i++) {
-      const content = this.rowsCache?.contents?.[i] ?? this.rowContent(rows[i]);
+      const content = contentAt(i);
       if (this.measureContent.get(keys[i]) !== content) this.measureQueue.add(i);
     }
     const near = this.anchor && Date.now() < this.anchor.until
@@ -4353,6 +4473,12 @@ class Collie extends Chat {
 
   render(cx) {
     return this.inbox ? this.inbox.render(cx) : super.render(cx);
+  }
+
+  // An Inbox block holds no Chat resources (box, findBox, scroll); Chat's close would fail on them.
+  async close(cx) {
+    if (this.inbox) return;
+    return super.close(cx);
   }
 }
 

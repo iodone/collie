@@ -8,6 +8,7 @@
 // Edit lib/agent.js, never a mod's copy, then run bin/sync-shared.
 
 import { exec, hc, appHome } from "herdr";
+import { LABELS } from "../core/labels.js";
 // The rules (names, menus, argv) are core/agents.js, shared with the web app.
 import { DEFAULTS, parseDefaults } from "../core/agents.js";
 import { MODEL_DISCOVERY } from "./model-discovery.js";
