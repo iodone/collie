@@ -187,6 +187,42 @@ describe("conversation measurement is bounded and incremental", () => {
     expect(chat.totalHeight).toBe(52);
   });
 
+  test("prepareSizes reuses unchanged rows and guesses only what changed", () => {
+    const chat = measuredChat();
+    const rows = [{ kind: "agent", id: "a1", text: "one" }, { kind: "agent", id: "a2", text: "two" }];
+    const keys = ["a1", "a2"];
+    chat.prepareSizes(rows, keys);
+    const firstSize = chat.sizes[0], secondSize = chat.sizes[1];
+    const guess = chat.guess.bind(chat);
+    let calls = 0;
+    chat.guess = (row) => { calls++; return guess(row); };
+    rows[1].text = "two ".repeat(400);
+    chat.prepareSizes([...rows], keys);
+    expect(calls).toBe(1);
+    expect(chat.sizes[0]).toBe(firstSize);
+    expect(chat.sizes[1]).toBeGreaterThan(secondSize);
+  });
+
+  test("an interrupted prepareSizes keeps the previous sizes table whole", () => {
+    const chat = measuredChat();
+    const rows = [{ kind: "agent", id: "a1", text: "one" }, { kind: "agent", id: "a2", text: "two" }];
+    chat.prepareSizes(rows, ["a1", "a2"]);
+    const before = chat.sizes;
+    const height = chat.totalHeight;
+    const next = [{ kind: "agent", id: "b1", text: "three" }, { kind: "agent", id: "b2", text: "four" }, { kind: "agent", id: "b3", text: "five" }];
+    const guess = chat.guess.bind(chat);
+    let calls = 0;
+    chat.guess = (row) => { if (++calls === 2) throw new Error("stopped mid-render"); return guess(row); };
+    expect(() => chat.prepareSizes(next, ["b1", "b2", "b3"])).toThrow("stopped mid-render");
+    expect(chat.currentRows).toBe(rows);
+    expect(chat.sizes).toBe(before);
+    expect(chat.sizes.every(Number.isFinite)).toBe(true);
+    expect(chat.rowOffsets).toHaveLength(rows.length + 1);
+    expect(chat.totalHeight).toBe(height);
+    // The draw's skip check must see that the new rows are not prepared yet.
+    expect(chat.currentRows !== next || chat.sizes.length !== next.length).toBe(true);
+  });
+
   test("native numeric view height does not replace cached row-height lookup", () => {
     const chat = measuredChat();
     chat.height = 480;

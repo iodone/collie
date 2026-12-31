@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findLog, parseTemplate, restartAssistant, withoutSystemPrompt } from "../plugins/herdr/restart.ts";
@@ -157,6 +157,34 @@ describe("a assistant restart", () => {
         .rejects.toThrow("the terminal has no space/tab or chat pane");
       await expect(restartAssistant({ terminal: "vm/t1", argv: ["claude"], run: bare, home, appHome, now: NOW }))
         .rejects.toThrow("local assistant restart requires a local terminal address");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("an omp restart carries the Collie allow overlay and the chosen permission mode", async () => {
+    const { dir, home, appHome } = sandbox();
+    try {
+      writeFileSync(join(home, ".config", "herdr-core", "templates", "assistant.md"),
+        "---\nname: assistant\ndescription: x\n---\nYou are the Assistant.\n");
+      const calls: string[][] = [];
+      const old = { address: "t1", state: "live", cwd: "/repo", created_ms: NOW, status: { app: "claude-code" },
+        labels: { "herdr.space": "alpha", "herdr.tab": "tab1", "herdr.role": "assistant", "herdr.chat": "chat1" } };
+      const run: RuntimeRunner = async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "get") return JSON.stringify(old);
+        if (args[0] === "ls") return JSON.stringify({ terminals: [] });
+        if (args[0] === "run") {
+          const template = join(home, ".config", "herdr-core", "templates", `${args.at(-1)!}.md`);
+          const written = readFileSync(template, "utf8");
+          expect(written).toContain(`--config=${join(appHome, "data", "omp-allow.yml")}`);
+          expect(written).toContain("--approval-mode=write");
+          expect(existsSync(join(appHome, "data", "omp-allow.yml"))).toBe(true);
+          return JSON.stringify({ address: "t9", first_message: { sent: true } });
+        }
+        return "";
+      };
+      expect(await restartAssistant({
+        terminal: "t1", argv: ["omp", "--model=x", "--approval-mode=write"], run, home, appHome, now: NOW,
+      })).toBe("t9");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -4,8 +4,9 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CLEAN_ENV, shellQuote } from "../../kernel/launch-argv.ts";
+import { CLEAN_ENV, ownArgv, shellQuote } from "../../kernel/launch-argv.ts";
 import { LABELS } from "../../kernel/labels.ts";
+import { ensureOmpAllow, ompConfigPath } from "../../kernel/omp-allow.ts";
 import { skillBlock } from "../agent/skill.ts";
 import type { RuntimeRunner } from "../runtime/runner.ts";
 import { sessionFile, sessionHeader, sessionOf } from "./sessions.ts";
@@ -103,6 +104,12 @@ export async function restartAssistant(input: {
   let argv = input.argv;
   if (!Array.isArray(argv) || !argv.every((value) => typeof value === "string")) throw new Error("--argv must be a JSON array of strings");
   if (input.resume) argv = withoutSystemPrompt(argv);
+  // omp gets Collie's own-command allow overlay, as task launches do; a switched assistant
+  // otherwise stops for approval on every `collie` call.
+  if (argv[0]?.split("/").at(-1) === "omp") {
+    const ompConfig = ensureOmpAllow(ompConfigPath({ HOME: input.home, HERDR_APP_HOME: input.appHome }));
+    argv = ownArgv(argv, { entry: process.env.COLLIE_ENTRY ?? "collie", browserPath: null, ompConfig });
+  }
 
   const hc = async (args: string[]): Promise<string> => {
     try {

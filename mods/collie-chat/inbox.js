@@ -1346,7 +1346,7 @@ class Inbox extends View {
         this.selectArmed = false;
         setSelectArmed(false);
         const id = ++this.pressId;
-        if (this.pressOnControl) cx.timer.after(400, () => {
+        if (this.pressOnControl) cx.timer.after(400, (cx) => {
           if (id !== this.pressId || !this.pressAt || this.pressReleased || this.pressDragged) return;
           this.selectArmed = true;
           setSelectArmed(true);
