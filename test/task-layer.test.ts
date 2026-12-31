@@ -1498,6 +1498,54 @@ describe("the tick's own pass", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("an explicitly queued task starts before an auto-started dependent, and the list limit holds it", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 4, tasks: [
+        task({ id: 1, state: "ready", started_at: 1, ready_at: 2 }),
+        task({ id: 2, queued_at: NOW - 5000, queue: { argv: ["claude"], space: "alpha", parent: null } }),
+        task({ id: 3, depends_on: ["FOLD-1"] }),
+      ] });
+      const { options } = tick(root, folder, { settings: { everywhere: { tasks: { max_running: 1 } } } });
+      await completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", now: NOW, run: options.run });
+      const first = await tickRunnable(options);
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(first.report.started.map((item: Json) => item.ref)).toEqual(["FOLD-2"]);
+      expect(listOf(root, folder).tasks[2].state).toBe("todo");
+
+      const second = await tickRunnable({ ...options, settings: { everywhere: { tasks: { max_running: 2 } } } });
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(second.report.started.map((item: Json) => item.ref)).toEqual(["FOLD-3"]);
+      expect(listOf(root, folder).tasks[2].state).toBe("running");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("a dependent todo waits for the machine's room and starts once it has it", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task({ id: 1, state: "ready", started_at: 1, ready_at: 2 }),
+        task({ id: 2, depends_on: ["FOLD-1"] }),
+      ] });
+      const { options } = tick(root, folder, { machineHold: () => "This computer's memory is 92% full" });
+      await completeTask({ root, folder, ref: "1", kind: "accept", doneBy: "human", now: NOW, run: options.run });
+      const held = await tickRunnable(options);
+      expect(held.ok).toBe(true);
+      if (held.ok) expect(held.report.started).toEqual([]);
+      const waiting = listOf(root, folder).tasks[1];
+      expect([waiting.state, waiting.held]).toEqual(["todo", "This computer's memory is 92% full"]);
+
+      const started = await tickRunnable({ ...options, machineHold: () => null });
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      expect(started.report.started.map((item: Json) => item.ref)).toEqual(["FOLD-2"]);
+      const running = listOf(root, folder).tasks[1];
+      expect([running.state, running.held]).toEqual(["running", undefined]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("a dependency on another machine is asked there, and its answer kept for a minute", async () => {
     const { root, folder, dir } = sandbox();
     try {

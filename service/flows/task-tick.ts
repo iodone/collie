@@ -1,5 +1,5 @@
-// The tick's own pass: a scheduled task that is due joins the queue, and a queued task starts
-// while its list has room.
+// The tick's own pass: a scheduled task that is due joins the queue, a queued task starts while
+// its list has room, and a todo that declared its dependencies starts once they are all done.
 //
 // What it cannot answer it declines, with the reason: a dependency on another machine, and whether
 // this machine has room (that is the machine's own sampling, which the service does not judge here
@@ -27,6 +27,11 @@ export type TickOptions = {
 };
 export type TickResult = { ok: true; report: { due: string[]; started: Json[] } } | { ok: false; reason: string };
 
+/** A todo that wants to run: one put in the queue, or one that declared what it waits for. */
+const runnableTodo = (task: Json): boolean =>
+  task.state === "todo" && !task.scheduled_for
+  && (Boolean(task.queued_at) || (Array.isArray(task.depends_on) && task.depends_on.length > 0));
+
 /** Marks due todo tasks as runnable, and starts the runnable ones while there is room. */
 export async function tickRunnable(options: TickOptions): Promise<TickResult> {
   const report = { due: [] as string[], started: [] as Json[] };
@@ -37,7 +42,7 @@ export async function tickRunnable(options: TickOptions): Promise<TickResult> {
     const data = readList(options.root, storePath(options.root, loc.folder).slug);
     // Only a list with something to start or to make runnable is worth opening.
     if (!data || !Array.isArray(data.tasks)) continue;
-    if (!data.tasks.some((task: Json) => task.state === "todo" && (task.scheduled_for || task.queued_at))) continue;
+    if (!data.tasks.some((task: Json) => runnableTodo(task) || (task.state === "todo" && task.scheduled_for))) continue;
 
     const store = openStore(options.root, loc);
     let committed = false;
@@ -52,8 +57,9 @@ export async function tickRunnable(options: TickOptions): Promise<TickResult> {
         }
       }
       const runnable = store.data.tasks
-        .filter((task: Json) => task.state === "todo" && task.queued_at && !task.scheduled_for)
-        .sort((a: Json, b: Json) => (a.queued_at || 0) - (b.queued_at || 0));
+        .filter(runnableTodo)
+        .sort((a: Json, b: Json) =>
+          (a.queued_at ?? Number.MAX_SAFE_INTEGER) - (b.queued_at ?? Number.MAX_SAFE_INTEGER));
       if (runnable.length === 0) { committed = store.dirty; continue; }
 
       let count = 0;
