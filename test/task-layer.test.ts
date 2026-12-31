@@ -1546,6 +1546,30 @@ describe("the tick's own pass", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("a task queued by an explicit start keeps its reason and waits through the pass", async () => {
+    const { root, folder, dir } = sandbox();
+    try {
+      seed(root, folder, { version: 1, folder, kind: "folder", name: "folder", prefix: "FOLD", next: 3, tasks: [
+        task({ depends_on: ["FOLD-2"] }),
+        task({ id: 2, state: "running", started_at: NOW - 1000, agents: [{ address: "t9", agent: "claude", argv: ["claude"], at: NOW - 1000 }] }),
+      ] });
+      const { options } = tick(root, folder);
+      const queued = await startTask({ ...options, folder, ref: "1", flags: {} });
+      expect(queued.ok).toBe(true);
+      if (!queued.ok) return;
+      expect(queued.reason).toBe("after FOLD-2");
+      const before = listOf(root, folder).tasks[0];
+      expect([before.state, before.queued_at]).toEqual(["todo", NOW]);
+
+      const result = await tickRunnable(options);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.report.started).toEqual([]);
+      const after = listOf(root, folder).tasks[0];
+      expect([after.state, after.queued_at]).toEqual(["todo", NOW]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("a dependency on another machine is asked there, and its answer kept for a minute", async () => {
     const { root, folder, dir } = sandbox();
     try {
